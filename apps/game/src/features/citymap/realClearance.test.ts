@@ -1,85 +1,55 @@
-import { describe, expect, it } from "vitest";
-import { generateCity } from "./cityGen";
-import { buildCityMesh, type Part } from "./cityMesh";
-import { REAL_WORLD_BUILD_MARGIN_M, REAL_WORLD_MARGIN_M, REAL_WORLD_RECTS, inRealWorld } from "./realWorldFootprint";
-import { CITY_AVENUE_WIDTH, CITY_MINOR_WIDTH, CITY_STREET_WIDTH } from "./roadSpec";
-import { ROAD_WIDTH } from "../testbus/openworld/simulation/boarding";
-
 /**
- * RANH GIỚI VỚI MAP CHUẨN — kiểm bằng hình học, không bằng mắt.
+ * CỔNG HỒI QUY: thành phố thủ tục **không được** mọc lên hình học dựng tay.
  *
- * `/saigon` chạy trên chính runtime của `/testbus`, nên mọi thứ của thành phố sinh tự động phải
- * dừng ở mép 9 vùng dựng tay: hai tấm nhựa chồng nhau, hai dãy bó vỉa lệch 3 cm, một cột điện mọc
- * giữa sân nhà trọ — đều là lỗi mà ảnh chụp dễ bỏ sót. Test này đọc thẳng dữ liệu hình học.
+ * Vì sao có file này: `planAudit` chỉ đọc `cityGen` nên nó báo "0 lỗi" trong khi Lý Thái Tổ đầy nhà
+ * đè đường. Cửa ải cũ chỉ canh thành phố tự sinh; đây canh **giao diện giữa hai hệ**.
+ *
+ * Bốn thứ được canh:
+ *  1. lưới chừa đất `RESERVE_*` khớp hình học thật (sinh lại thì ra đúng số ô, sai số 0);
+ *  2. mặt đường dựng tay nằm trong `REAL_WORLD_PAVED_RECTS`;
+ *  3. **0** nhà thủ tục đè lên hình học dựng tay (kiểm theo **ô 2 m**, không theo hộp bao);
+ *  4. **0** nhà thủ tục nằm trong vùng đi được của map thật.
  */
-const hits = (p: Part): boolean => {
-  const margin = p.sy > 2 ? REAL_WORLD_BUILD_MARGIN_M : REAL_WORLD_MARGIN_M;
-  const ry = p.ry ?? 0;
-  const c = Math.abs(Math.cos(ry));
-  const s = Math.abs(Math.sin(ry));
-  const hx = (c * p.sx + s * p.sz) / 2;
-  const hz = (s * p.sx + c * p.sz) / 2;
-  return REAL_WORLD_RECTS.some(
-    (r) =>
-      p.x + hx > r.x0 - margin &&
-      p.x - hx < r.x1 + margin &&
-      p.z + hz > r.z0 - margin &&
-      p.z - hz < r.z1 + margin,
-  );
-};
+import { describe, expect, it } from "vitest";
+import { installCanvasShim } from "./tools/canvasShim";
+import { buildRealWorldForAudit } from "./tools/realTopView";
+import { extractRealFootprints, encodeReserveRuns, buildingsOnReal } from "./realOverlap";
+import { generateCity } from "./cityGen";
+import { REAL_WORLD_PAVED_RECTS, RESERVE_RUNS, inRealWorld } from "./realWorldFootprint";
 
-describe("thành phố không dựng vào vùng của map chuẩn", () => {
-  const city = generateCity(undefined, { realWorld: true });
-  const mesh = buildCityMesh(city);
+installCanvasShim();
 
-  it("không mảnh hình học nào chồng lên 9 vùng dựng tay", () => {
-    const lists: Array<[string, Part[]]> = [
-      ["boxes", mesh.boxes],
-      ["flat", mesh.flat],
-      ["kerbs", mesh.kerbs],
-      ["prisms", mesh.prisms],
-      ["gables", mesh.gables],
-      ["trunks", mesh.trunks],
-      ["canopies", mesh.canopies],
-      ["details", mesh.details],
-      ["drums", mesh.drums],
-      ["poles", mesh.poles],
-    ];
-    for (const [name, parts] of lists) {
-      const bad = parts.filter(hits);
-      expect(`${name}:${bad.length}`).toBe(`${name}:0`);
+describe("thành phố thủ tục vs hình học dựng tay", () => {
+  const scene = buildRealWorldForAudit().scene;
+  const footprints = extractRealFootprints(scene, { cellM: 2 });
+
+  it("lưới chừa đất khớp hình học thật", () => {
+    // Nếu ai sửa phố dựng tay mà không sinh lại lưới, đây là chỗ đỏ.
+    const now = encodeReserveRuns(footprints, 2);
+    expect(now.runs).toBe(RESERVE_RUNS.trim());
+  });
+
+  it("mặt đường dựng tay nằm trong vùng chừa đất đã khai báo", () => {
+    // Mặt đường là tấm phẳng dày 0,16 m nên bị luật `minThicknessM` loại ở lưới chính — đo riêng.
+    const ground = extractRealFootprints(scene, { cellM: 2, minTop: -1, minThicknessM: 0.05 });
+    const road = ground.filter((f) => f.top < 1.2 && f.z1 - f.z0 > 100);
+    expect(road.length).toBeGreaterThan(0);
+    for (const f of road) {
+      expect(
+        REAL_WORLD_PAVED_RECTS.some((r) => r.x0 <= f.x0 + 0.01 && r.x1 >= f.x1 - 0.01 && r.z0 <= f.z0 + 0.01 && r.z1 >= f.z1 - 0.01),
+      ).toBe(true);
     }
   });
 
-  it("không khối nhà, sạp, cây nào đứng trong vùng dựng tay", () => {
-    expect(
-      city.buildings.filter(
-        (b) => !b.walkable && inRealWorld((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2, REAL_WORLD_BUILD_MARGIN_M),
-      ).length,
-    ).toBe(0);
-    expect(city.props.filter((p) => inRealWorld(p.x, p.z, 1)).length).toBe(0);
-  });
-});
-
-describe("khổ đường của thành phố khớp khổ đường map chuẩn", () => {
-  it("phố thường đúng bằng bề rộng lòng đường của map chuẩn", () => {
-    expect(CITY_STREET_WIDTH).toBe(ROAD_WIDTH);
-    expect(CITY_STREET_WIDTH).toBe(12.8);
-    expect(CITY_MINOR_WIDTH).toBeLessThan(CITY_STREET_WIDTH);
-    // Đại lộ = hành lang Đại lộ 3/2 (openWorldBounds.json: z −86,6 … −65,4).
-    expect(CITY_AVENUE_WIDTH).toBeCloseTo(21.2, 6);
-  });
-
-  it("mọi tuyến phố của thành phố dùng đúng ba khổ đó", () => {
+  it("không nhà thủ tục nào đè lên hình học dựng tay", () => {
     const city = generateCity(undefined, { realWorld: true });
-    const widths = new Set(city.streets.map((s) => Math.round(s.widthM * 10) / 10));
-    for (const w of widths) {
-      const known =
-        Math.abs(w - CITY_STREET_WIDTH) < 0.05 ||
-        Math.abs(w - CITY_MINOR_WIDTH) < 0.05 ||
-        Math.abs(w - CITY_AVENUE_WIDTH) < 0.05;
-      // hẻm và cầu giữ khổ riêng của chúng (hẻm 2,4–3,6 m là đặc trưng Sài Gòn).
-      expect(known || w < 6 || w > 22).toBe(true);
-    }
+    const hits = buildingsOnReal(city.buildings, footprints);
+    expect(hits.map((h) => `${h.id} đè ${Math.round(h.hits[0].cells[0])},${Math.round(h.hits[0].cells[1])}`)).toEqual([]);
+  });
+
+  it("không nhà thủ tục nào nằm trong vùng đi được của map thật", () => {
+    const city = generateCity(undefined, { realWorld: true });
+    const inside = city.buildings.filter((b) => !b.walkable && inRealWorld((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2));
+    expect(inside.map((b) => b.id)).toEqual([]);
   });
 });

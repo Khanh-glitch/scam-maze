@@ -21,6 +21,8 @@
 import type { CityBuilding, CityProp, CityRect } from "./cityGen";
 import {
   REAL_WORLD_BUILD_MARGIN_M,
+  inRealWorld,
+  rectHitsRealWorld,
   REAL_WORLD_RECTS,
   realWorldFootprintUnion,
 } from "./realWorldFootprint";
@@ -93,10 +95,14 @@ function beltEdges(): Array<{ x0: number; x1: number; z0: number; z1: number; si
 }
 
 /** Mảnh này có nằm trọn trong vùng đi được (hoặc sát nó) không — dùng để bỏ phần hè chạy vào đại lộ. */
-const cutsRealWorld = (x: number, z: number, margin: number): boolean =>
-  REAL_WORLD_RECTS.some(
-    (r) => x > r.x0 - margin && x < r.x1 + margin && z > r.z0 - margin && z < r.z1 + margin,
-  );
+/**
+ * Điểm này có rơi vào **đất dựng tay** không (đã cộng lề).
+ *
+ * Trước đây hàm này chỉ so 9 vùng **đi được** của `openWorldBounds.json`. Từ khi lưới chừa đất biết
+ * cả hình học dựng tay (nhà, dãy phố gộp ở z 105…147), đai phải hỏi **cùng một định nghĩa** — nếu
+ * không nó vẫn đặt nhà lên đúng chỗ vừa dựng xong.
+ */
+const cutsRealWorld = (x: number, z: number, margin: number): boolean => inRealWorld(x, z, margin);
 
 const FACING_OF_SIDE = { n: "s", s: "n", w: "e", e: "w" } as const;
 
@@ -198,6 +204,18 @@ export function buildTransitionBelt(seed = "saigon-2026"): BeltData {
         rect = { x0: edge.x0 - near - depth, x1: edge.x0 - near, z0: t, z1: t + front };
       } else {
         rect = { x0: edge.x1 + near, x1: edge.x1 + near + depth, z0: t, z1: t + front };
+      }
+
+      // LÔ NÀY CÓ ĐÈ LÊN ĐẤT DỰNG TAY KHÔNG.
+      //
+      // Trước đây đai chỉ kiểm hè (`cutsRealWorld` cho dải hè ở trên), còn nhà thì đặt vô điều kiện.
+      // Sai: lưới chừa đất biết cả hình học dựng tay (dãy phố gộp ở z 105…147 chạy tới x = −47), nên
+      // 10 căn `belt-30…39` (x −44…−8, z 122…134) mọc đúng vào dãy nhà dựng tay. Kiểm bằng **cùng
+      // định nghĩa** dùng cho thành phố: `rectHitsRealWorld` với lề dựng nhà.
+      if (rectHitsRealWorld(rect, REAL_WORLD_BUILD_MARGIN_M - 0.01)) {
+        t += front + 0.6;
+        seq += 1;
+        continue;
       }
 
       // Mặt tiền quay vào map: dãy phía bắc (lô ở z nhỏ hơn) quay mặt về +z (`facing: "s"`), dãy

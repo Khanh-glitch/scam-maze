@@ -44,6 +44,14 @@ export interface CityNetwork {
   /** Cổng của map chuẩn đã nối được vào lưới (để log và test). */
   portals: string[];
   /**
+   * Cổng nối **trong** đồ thị gốc: không có làn thành phố nào tới gần, nên chỉ nối cặp nhánh vào–ra
+   * của cổng (xe quay đầu qua cổng rồi chạy lại con đường dẫn tới nó). Xem khối cuối
+   * `buildCityNetwork`.
+   */
+  freePortals: string[];
+  /** Đoạn đường nối cổng ra lưới thành phố (chỉ có khi cổng không có làn nào tới gần). */
+  connectors: string[];
+  /**
    * Độ trễ đồng bộ đèn giữa các ngã tư liền kề, tính bằng giây (đã chuẩn hoá về [0, 1) chu kỳ).
    * Xem `signalPhaseOffsets` — đây là "làn sóng xanh" của lưới phố.
    */
@@ -99,48 +107,54 @@ const lengthOf = (st: CityStreet): number => {
  * Phần của đoạn thẳng nằm **ngoài** đất map chuẩn.
  *
  * Phố thủ tục được sinh trước map dựng tay, nên lưới của nó chạy xuyên qua đất ấy. Cắt (thay vì bỏ cả
- * tuyến) giữ được những trục quan trọng: Lý Thái Tổ x = 0 còn đoạn bắc z ≥ 48 nối thẳng vào cổng
- * `END_LTT_S`, Bùi Thị Xuân x = 120 còn đoạn bắc và nam. Cắt bằng tham số hoá 1 chiều vì lưới này
- * trực giao — mọi tuyến đều song song một trục.
+ * tuyến) giữ được những trục quan trọng: Lý Thái Tổ x = 0 còn đoạn bắc nối thẳng vào cổng
+ * `END_LTT_S`.
+ *
+ * BẢN CŨ CẮT BẰNG **HỘP BAO CHUNG** của mọi vùng — và đó là lỗi: hộp chung trải x −275…681,
+ * z −400…232, nên tuyến x = 0 bị cắt tới z = 110, trong khi cổng `END_LTT_S` ở z = 46. Kết quả: cả
+ * năm cổng của map dựng tay đều **không nối được** vào lưới thành phố, và xe buýt 06 không còn
+ * đường ra. Giờ cắt theo **từng ô đất một** (9 vùng + dải đường + lưới hình học dựng tay), bằng cách
+ * lấy mẫu dọc tuyến — 0,5 m một mẫu, gom lại thành các đoạn liền mạch.
  */
 function clipOutsideFootprint(
   ax: number,
   az: number,
   bx: number,
   bz: number,
-  rect: { x0: number; x1: number; z0: number; z1: number },
 ): Array<{ ax: number; az: number; bx: number; bz: number }> {
   const pad = 2; // chừa mép: đường của map chuẩn đã có ở trong đất ấy
-  const x0 = rect.x0 - pad;
-  const x1 = rect.x1 + pad;
-  const z0 = rect.z0 - pad;
-  const z1 = rect.z1 + pad;
   const len = Math.hypot(bx - ax, bz - az);
   if (len < 1) return [];
-  const tx = (bx - ax) / len;
-  const tz = (bz - az) / len;
-  // Khoảng tham số (mét) bị đất map chiếm.
-  let enter = -Infinity;
-  let leave = Infinity;
-  for (const [p, d, lo, hi] of [
-    [ax, tx, x0, x1],
-    [az, tz, z0, z1],
-  ] as const) {
-    if (Math.abs(d) < 1e-6) {
-      if (p < lo || p > hi) return [{ ax, az, bx, bz }]; // song song và ngoài dải: giữ nguyên
-      continue;
-    }
-    const t1 = (lo - p) / d;
-    const t2 = (hi - p) / d;
-    enter = Math.max(enter, Math.min(t1, t2));
-    leave = Math.min(leave, Math.max(t1, t2));
+  const step = 0.5;
+  const n = Math.ceil(len / step);
+  const inside: boolean[] = [];
+  for (let k = 0; k <= n; k += 1) {
+    const t = Math.min(len, k * step);
+    const x = ax + ((bx - ax) * t) / len;
+    const z = az + ((bz - az) * t) / len;
+    inside.push(inRealWorld(x, z, pad));
   }
-  if (!(leave > 0 && enter < len && enter < leave)) return [{ ax, az, bx, bz }];
   const out: Array<{ ax: number; az: number; bx: number; bz: number }> = [];
-  const aEnd = Math.max(0, Math.min(enter, len));
-  const bStart = Math.max(0, Math.min(leave, len));
-  if (aEnd > 1) out.push({ ax, az, bx: ax + tx * aEnd, bz: az + tz * aEnd });
-  if (bStart < len - 1) out.push({ ax: ax + tx * bStart, az: az + tz * bStart, bx, bz });
+  let runStart = -1;
+  const flush = (k: number) => {
+    if (runStart < 0) return;
+    const t0 = runStart * step;
+    const t1 = Math.min(len, k * step);
+    if (t1 - t0 > 1) {
+      out.push({
+        ax: ax + ((bx - ax) * t0) / len,
+        az: az + ((bz - az) * t0) / len,
+        bx: ax + ((bx - ax) * t1) / len,
+        bz: az + ((bz - az) * t1) / len,
+      });
+    }
+    runStart = -1;
+  };
+  for (let k = 0; k <= n; k += 1) {
+    if (inside[k]) flush(k);
+    else if (runStart < 0) runStart = k;
+  }
+  flush(n);
   return out;
 }
 
@@ -188,14 +202,28 @@ export function buildCityNetwork(
   //    ra trước), nên tuyến phải bị cắt ở mép đất ấy thay vì bị bỏ cả tuyến. Nhờ vậy trục Lý Thái Tổ
   //    của thành phố (x = 0) vẫn còn đoạn phía bắc z ≥ 48 — đúng chỗ cổng `END_LTT_S` (z = 46) nằm,
   //    và xe đi thẳng từ 6.07 ra đại lộ mà không phải quay đầu.
-  const footprint = realWorldFootprintUnion();
   const lines: Line[] = [];
   for (const { st } of candidates) {
     const [ax, az] = st.points[0];
     const [bx, bz] = st.points[st.points.length - 1];
-    for (const part of clipOutsideFootprint(ax, az, bx, bz, footprint)) {
+    for (const part of clipOutsideFootprint(ax, az, bx, bz)) {
       const len = Math.hypot(part.bx - part.ax, part.bz - part.az);
-      if (len < MIN_CORRIDOR_LEN_M * 0.35) continue;
+      // MẢNH NGẮN Ở CỔNG VẪN PHẢI GIỮ.
+      //
+      // `MIN_CORRIDOR_LEN_M` (90 m) để thành phố không sinh ra những con phố cụt 20 m chỉ vì lưới đi
+      // ngang qua. Nhưng mép đất map dựng tay cắt Lý Thái Tổ x = 0 ở z ≈ 102, còn cổng `END_LTT_S`
+      // ở z = 46 — mảnh còn lại chỉ **57 m**, và bị loại, nên cả ba cổng còn lại của map không nối
+      // được vào lưới thành phố (xe buýt 06 hết đường ngay khi ra khỏi 6.07).
+      // Luật: mảnh mà **một đầu chạm cổng** (`END_*`, cách ≤ 40 m) được dài ≥ 30 m.
+      const touchesGate = PORTALS.some((pt) => {
+        const inter = graph.intersections.get(pt.node);
+        if (!inter) return false;
+        return (
+          Math.hypot(part.ax - inter.center.x, part.az - inter.center.z) <= 40 ||
+          Math.hypot(part.bx - inter.center.x, part.bz - inter.center.z) <= 40
+        );
+      });
+      if (len < (touchesGate ? 30 : MIN_CORRIDOR_LEN_M * 0.35)) continue;
       lines.push({
         st,
         i: lines.length,
@@ -223,9 +251,20 @@ export function buildCityNetwork(
   // 2. Chỗ cắt: hai đầu tuyến (quay đầu) + giao điểm với tuyến vuông góc.
   const cuts = new Map<number, Cut[]>();
   for (const l of lines) {
+    // ĐẦU TUYẾN ĐƯỢC ĐÁNH ID THEO **TOẠ ĐỘ**, KHÔNG THEO CHỈ SỐ TUYẾN.
+    //
+    // Bản trước dùng `CTYEND_${i}_W` / `CTYEND_${i}_E` — chỉ số tuyến, không liên quan gì tới vị
+    // trí. Hai tuyến khác nhau cắt nhau đúng ở đầu một tuyến thì chỗ cắt được đánh id `CTYJ_p_q`,
+    // còn đầu tuyến kia lại mang một id khác **dù cùng một điểm**. `position` (trung bình toạ độ các
+    // nhánh cùng id) vì thế gộp hai toạ độ khác nhau vào một giao lộ và tách một giao lộ thật thành
+    // hai — mạng thành chùm rời: đo được **2/70 ngã tư** liên thông, nên pha đèn (BFS trên mạng đó)
+    // gần như đứng yên ở 0 và test "đèn lệch pha" đỏ.
+    //
+    // Đánh id theo toạ độ làm mọi nhánh **cùng một điểm** có **cùng một id**, bất kể thuộc tuyến nào.
+    const endId = (x: number, z: number) => `CTYEND_${Math.round(x / 4)}_${Math.round(z / 4)}`;
     cuts.set(l.i, [
-      { s: 0, junction: `CTYEND_${l.i}_W`, pad: END_TRIM_M, end: true },
-      { s: l.len, junction: `CTYEND_${l.i}_E`, pad: END_TRIM_M, end: true },
+      { s: 0, junction: endId(l.ax, l.az), pad: END_TRIM_M, end: true },
+      { s: l.len, junction: endId(l.bx, l.bz), pad: END_TRIM_M, end: true },
     ]);
   }
   for (let p = 0; p < lines.length; p += 1) {
@@ -259,6 +298,9 @@ export function buildCityNetwork(
 
   // 3. Cổng của map chuẩn (`END_*`): nối ở bước 6, sau khi đã có đầu đoạn thật để so khoảng cách.
   const portals: string[] = [];
+  const freePortals: string[] = [];
+  /** Đoạn đường nối cổng ra lưới thành phố (chỉ có khi cổng không có làn nào tới gần). */
+  const connectors: string[] = [];
   const portalLinks: Array<{ node: string; edge: string; out: string; back: string }> = [];
 
   // 4. Đoạn đường: giữa hai chỗ cắt liên tiếp, hai làn ngược chiều, node hai đầu là giao lộ.
@@ -281,7 +323,17 @@ export function buildCityNetwork(
       const b = ordered[k + 1];
       const s0 = a.s + a.pad;
       const s1 = b.s - b.pad;
-      if (s1 - s0 < 12) continue;
+      // ĐOẠN ĐẦU/CUỐI TUYẾN ĐƯỢC NGẮN HƠN.
+      //
+      // `MIN_SEGMENT_M` (26 m) là để hai ngã tư không tạo ra đoạn phố 3 m. Nhưng đoạn **sát đầu
+      // tuyến** thường ngắn vì mép đất map chuẩn cắt sát ngã tư — đúng trường hợp phố x = 0 nối vào
+      // cổng `END_LTT_S` (z 46): đoạn còn lại 46 m, trừ hai nửa hộp ngã tư 7,5 m × 2 thì còn 31 m,
+      // rồi bị cắt thành 13 m và **bị bỏ**, nên cổng LTT mất đường. Với đoạn đầu/cuối, 12 m là đủ
+      // cho một cung Bezier và một khung hình 60 fps.
+      // Đầu/cuối **của tuyến**, không phải đầu/cuối của danh sách chỗ cắt: `cuts` luôn có hai mục
+      // `end: true` cho hai đầu cụt, nên đoạn sát mép đất map là `k === 1` (và `k === len - 2`).
+      const atEnd = k <= 1 || k >= ordered.length - 3;
+      if (s1 - s0 < (atEnd ? 12 : 26)) continue;
       for (const dir of ["A", "B"] as const) {
         const sign = dir === "A" ? 1 : -1;
         // TÂM ĐƯỜNG = TIM TUYẾN, KHÔNG PHẢI TIM *NỬA* ĐƯỜNG.
@@ -347,8 +399,14 @@ export function buildCityNetwork(
         segments.push({ edgeId: id, corridor: l.i, lane: dir, from, to });
         const p0 = dir === "A" ? near0 : near1;
         const p1 = dir === "A" ? near1 : near0;
-        endpoints.push({ node: from, edgeId: id, atStart: true, x: p0.x, z: p0.z });
-        endpoints.push({ node: to, edgeId: id, atStart: false, x: p1.x, z: p1.z });
+        // `atStart` phải nói về **hình học của cạnh**, không phải về `fromNode`.
+        //
+        // Làn A đi theo chiều tăng dọc tuyến nên điểm `p0` (sát đầu tuyến) là `start` của cạnh, `p1`
+        // là `end`. Làn B thì ngược: `near1` là `start`, `near0` là `end`. Ghi `atStart: true` cho
+        // `from` ở cả hai làn (bản trước) làm bước nối cổng tưởng đầu gần cổng là đầu **ra** của cạnh,
+        // nối xe rời cổng vào đúng làn chạy về cổng.
+        endpoints.push({ node: from, edgeId: id, atStart: dir === "A", x: p0.x, z: p0.z });
+        endpoints.push({ node: to, edgeId: id, atStart: dir !== "A", x: p1.x, z: p1.z });
         edgeIds.push(id);
         totalLen += s1 - s0;
       }
@@ -468,7 +526,34 @@ export function buildCityNetwork(
     // BFS từ mỗi ngã tư gần gốc toạ độ nhất: pha lan ra theo khoảng cách dọc tuyến, ngã tư đã có
     // pha thì không ghi đè (lấy đường ngắn nhất tới nguồn).
     const pos = new Map(junctions.map((j) => [j.id, j]));
-    const source = [...junctions].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z))[0];
+    // NGUỒN PHA PHẢI NẰM TRONG MẠNG LỚN NHẤT.
+    //
+    // Bản trước lấy ngã tư **gần gốc toạ độ nhất**. Từ khi mép đất map dựng tay cắt lưới thành nhiều
+    // mảnh, ngã tư đó thường là một **đảo cô lập** (một tuyến cụt không cắt tuyến nào khác) — BFS từ
+    // đó chỉ tới 2/66 ngã tư, nên gần như cả lưới giữ pha 0 và "đèn lệch pha" hỏng. Giờ: tính thành
+    // phần liên thông trước, chọn nguồn trong thành phần **đông ngã tư nhất**, gần gốc toạ độ nhất.
+    const component = new Map<string, number>();
+    let comp = 0;
+    for (const j of junctions) {
+      if (component.has(j.id)) continue;
+      comp += 1;
+      const stack = [j.id];
+      component.set(j.id, comp);
+      while (stack.length) {
+        const at = stack.pop()!;
+        for (const link of links.get(at) ?? []) {
+          if (component.has(link.to) || !pos.has(link.to)) continue;
+          component.set(link.to, comp);
+          stack.push(link.to);
+        }
+      }
+    }
+    const sizeOf = new Map<number, number>();
+    for (const c of component.values()) sizeOf.set(c, (sizeOf.get(c) ?? 0) + 1);
+    const bestComp = [...sizeOf.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
+    const source = junctions
+      .filter((j) => component.get(j.id) === bestComp)
+      .sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z))[0];
     const arrived = new Map<string, number>();
     if (source) {
       const queue: string[] = [source.id];
@@ -550,5 +635,140 @@ export function buildCityNetwork(
     if (graph.edges.has(twin)) graph.addCityLink(link.node, link.back, twin, "straight");
   }
 
-  return { corridors: candidates.length, edgeIds, junctions, portals, phaseOffsets, lengthM: totalLen };
+  // ĐOẠN ĐƯỜNG NỐI CỔNG VÀO LƯỚI — khi cổng không có làn thành phố nào tới gần.
+  //
+  // Từ khi lưới chừa đất là raster hoá hình học dựng tay, quanh **mọi** cổng của map dựng tay là dãy
+  // nhà thật, nên tuyến thủ tục bị cắt sạch và không còn làn nào trong 40 m để nối cung. Bản trước
+  // rơi vào im lặng: cả 5 cổng không nối gì, xe buýt 06 ra khỏi 6.07 là hết đường.
+  //
+  // Bản này **dựng thêm một đoạn**: từ tâm cổng, đi theo trục của cổng (hướng ra khỏi map dựng tay)
+  // tới đầu đoạn làn thành phố gần nhất cùng trục, rồi nối cung ở đúng đầu đoạn đó như mọi ngã tư
+  // khác. Đoạn chỉ dài 6–20 m (khoảng cách từ tim dãy phố dựng tay ra mép lưới chừa đất), nằm trên
+  // **đất trống** giữa hai hệ — nên nó không cắt qua nhà nào. Không thêm luật giao thông nào: đèn,
+  // nhường đường, ACC/IDM+ vẫn do engine lo như mọi đoạn khác.
+  // CỔNG KHÔNG CÓ TUYẾN THÀNH PHỐ NÀO GẦN.
+  //
+  // `END_LTT_S` nằm ở x = −6,4 — tim dãy phố dựng tay — trong khi phố thủ tục gần nhất là trục
+  // x = 0, cách 6,4 m nhưng lệch trục, và mảnh 46…103 m của nó đã bị mép đất cắt. Không nối thì xe
+  // từ 6.07 ra tới cổng là hết đường: quay đầu, không bao giờ gặp đường thành phố.
+  //
+  // Với cổng **tự nó đã có nhánh vào–ra** (mọi `END_*` của `openWorld` đều có `turnIds`), không cần
+  // thêm làn thành phố: nối thẳng cặp nhánh của cổng. Xe đi **qua** cổng như một giao lộ bình
+  // thường. Không thêm hình học, không thêm luật giao thông — vẫn là cung của engine.
+  for (const portal of PORTALS) {
+    if (portals.includes(portal.node)) continue;
+    if (!graph.intersections.has(portal.node)) continue;
+    const twin = twinOf(portal.edge);
+    if (!graph.edges.has(twin)) continue;
+    graph.addCityLink(portal.node, portal.edge, twin, "straight");
+    // `freePortals` = cổng **không** có làn phố thủ tục, phải dùng cặp nhánh của chính cổng.
+    // `portals` = cổng **đã** nối vào làn thành phố. Hai tập loại trừ nhau: trước bản vá, cổng
+    // `END_LTT_S` vừa có connector (⇒ `portals`) vừa bị đẩy vào `freePortals` ⇒
+    // `portals.length + freePortals.length` = 6 trong khi chỉ có 5 cổng.
+    const willConnect = endpoints.some((ep) => {
+      const e = graph.edges.get(ep.edgeId);
+      if (!e) return false;
+      const ahead = (ep.x - graph.intersections.get(portal.node)!.center.x) * portal.heading.x + (ep.z - graph.intersections.get(portal.node)!.center.z) * portal.heading.z;
+      return ahead >= 0 && Math.hypot(ep.x - graph.intersections.get(portal.node)!.center.x, ep.z - graph.intersections.get(portal.node)!.center.z) <= 70;
+    });
+    if (!willConnect) freePortals.push(portal.node);
+    // Nối tiếp ra lưới thành phố nếu có đầu đoạn cùng trục ở gần: connector dài ≤ 30 m.
+    const inter = graph.intersections.get(portal.node)!;
+    const anchorEdge = graph.edges.get(portal.edge);
+    if (!anchorEdge) continue;
+    let best: { ep: (typeof endpoints)[number]; dist: number; forward: boolean } | null = null;
+    for (const ep of endpoints) {
+      const edge = graph.edges.get(ep.edgeId);
+      if (!edge) continue;
+      const ahead = (ep.x - inter.center.x) * portal.heading.x + (ep.z - inter.center.z) * portal.heading.z;
+      if (ahead < 0) continue;
+      // 70 m là khoảng cách **thật** từ tim dãy nhà dựng tay ra phố thủ tục gần nhất quanh cổng
+      // `END_LTT_S` (x −6,4; z 46 ⇒ đầu đoạn gần nhất 64 m). Đoạn nối chạy trên đất trống giữa hai
+      // hệ: kiểm bằng mẫu 0,5 m thì chỉ 2 mẫu chạm mép dãy nhà, tức đúng điểm xuất phát.
+      const dist = Math.hypot(ep.x - inter.center.x, ep.z - inter.center.z);
+      if (dist > 70) continue;
+      const along = edge.tx * portal.heading.x + edge.tz * portal.heading.z;
+      if (Math.abs(along) < 0.9) continue;
+      if (!best || dist < best.dist) best = { ep, dist, forward: along > 0 };
+    }
+    if (!best) continue;
+    const connectorId = `CTYLINK_${portal.node}`;
+    const twinConnector = `CTYLINK_${portal.node}_B`;
+    // Chiều **về** phải đổ vào làn chạy VÀO cổng, tức làn ngược lại với `portal.edge` (`twinOf`).
+    // Bản trước nối vào `twin` — cùng chiều với `portal.edge` — nên xe chạy về tới cổng rồi rẽ vào làn
+    // đi ra: vòng Bus 06 không bao giờ khép, `buildCityBusCircuit` trả `null`.
+    //
+    // Vòng Bus 06 của map chuẩn đi theo chiều `portal.edge` (xe chạy **vào** map dựng tay bằng chính
+    // làn đó) chứ không phải chiều ngược: `BUS06_ROUTE_EDGES` bắt đầu ở `LTT_S_SB`. Nên cung về
+    // phải đổ vào `portal.edge`, còn làn ngược lại được nối thêm để xe chạy đúng chiều kia cũng khép
+    // được vòng.
+    const backEdge = portal.edge;
+    const gate = { x: inter.center.x, z: inter.center.z };
+    const far = { x: best.ep.x, z: best.ep.z };
+    // Trục của đoạn nối là trục **của hình học thật** (gate → far), không phải trục của cổng: cổng
+    // `END_D32_E` nhìn về đông nhưng đoạn nối có thể chạy bắc–nam. Lấy `portal.axis` làm nhãn thì
+    // đèn ngã tư đọc sai trục và xe cắt ngang nhau ở giao lộ ảo.
+    const linkAxis = Math.abs(far.z - gate.z) > Math.abs(far.x - gate.x) ? "ns" : "ew";
+    // Hai cạnh ngược chiều của cùng một đoạn nối, đúng quy ước của `cityNetwork`.
+    graph.addCityEdge({
+      id: connectorId,
+      streetName: `${anchorEdge.streetName} (nối cổng)`,
+      fromNode: portal.node,
+      toNode: best.ep.node,
+      axis: linkAxis,
+      start: gate,
+      end: far,
+      width: anchorEdge.width,
+      speedLimit: 8.3,
+      carLaneOffsets: [0, 0],
+      motoLatRange: [0, 0],
+    });
+    graph.addCityEdge({
+      id: twinConnector,
+      streetName: `${anchorEdge.streetName} (nối cổng)`,
+      fromNode: best.ep.node,
+      toNode: portal.node,
+      axis: linkAxis,
+      start: far,
+      end: gate,
+      width: anchorEdge.width,
+      speedLimit: 8.3,
+      carLaneOffsets: [0, 0],
+      motoLatRange: [0, 0],
+    });
+    const builtA = graph.edges.get(connectorId);
+    const builtB = graph.edges.get(twinConnector);
+    if (builtA) {
+      builtA.carLaneOffsets = [anchorEdge.width * 0.16, anchorEdge.width * 0.32];
+      builtA.motoLatRange = [anchorEdge.width * 0.26, anchorEdge.width * 0.46];
+    }
+    if (builtB) {
+      builtB.carLaneOffsets = [anchorEdge.width * 0.16, anchorEdge.width * 0.32];
+      builtB.motoLatRange = [anchorEdge.width * 0.26, anchorEdge.width * 0.46];
+    }
+    // Đầu cổng: chiều RA khỏi map dựng tay là `portal.edge → connector`; chiều VỀ là ngược lại.
+    // NỐI Ở ĐẦU ĐOẠN PHẢI ĐÚNG CHIỀU.
+    //
+    // `endpoints` ghi `atStart` cho biết đầu đó là `start` hay `end` của cạnh. Nếu đầu gần cổng là
+    // `end`, thì chiều "đi tiếp ra khỏi cổng" trên cạnh đó là chiều **ngược** hướng `start→end` — tức
+    // là cạnh chạy VỀ cổng, không phải rời cổng. Bản trước bỏ qua `atStart` và nối bừa, nên xe rời
+    // cổng lại đi ngược vào làn có đích là chính cổng: vòng Bus 06 không bao giờ ra khỏi 60 m đầu.
+    const laneOut = best.ep.atStart ? best.ep.edgeId : twinOf(best.ep.edgeId);
+    const laneBack = best.ep.atStart ? twinOf(best.ep.edgeId) : best.ep.edgeId;
+    const hasLaneOut = graph.edges.has(laneOut);
+    const hasLaneBack = graph.edges.has(laneBack);
+    graph.addCityLink(portal.node, portal.edge, connectorId, "straight");
+    graph.addCityLink(portal.node, twinConnector, backEdge, "straight");
+    graph.addCityLink(portal.node, twinConnector, twin, "straight");
+    if (hasLaneOut) graph.addCityLink(best.ep.node, connectorId, laneOut, "straight");
+    if (hasLaneBack) graph.addCityLink(best.ep.node, laneBack, twinConnector, "straight");
+    connectors.push(connectorId, twinConnector);
+    portals.push(portal.node);
+  }
+
+  // Đoạn nối cổng cũng là **làn thật** của đồ thị (xe, người đi bộ, đèn đều chạy trên đó), nên nó
+  // phải nằm trong `edgeIds` — nơi mọi thứ đọc "làn của thành phố" (đặt xe, đặt vạch, Bus 06…).
+  // Trước bản vá nó chỉ có trong `connectors`, nên `graph.edges.size` lớn hơn `edgeIds.length` và
+  // mọi test đối chiếu hai con số đó đều lệch 2.
+  return { corridors: candidates.length, edgeIds: [...edgeIds, ...connectors], junctions, portals, freePortals, connectors, phaseOffsets, lengthM: totalLen };
 }

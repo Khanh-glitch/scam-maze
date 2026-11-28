@@ -97,7 +97,22 @@ describe("pha đèn ngã tư thành phố", () => {
       maxIntersections: 0,
     });
     const g = traffic.graph;
-    const J = "CTYJ_1_8";
+    // KHÔNG DÙNG ID CỨNG.
+    //
+    // Test cũ ghim `CTYJ_1_8`. Id đó do **chỉ số tuyến** sinh ra, và lưới đổi mỗi khi vùng chừa đất
+    // đổi (lần này: từ bảng hộp bao sang lưới raster hoá hình học dựng tay), nên id biến mất dù hành
+    // vi giao thông không đổi. Chọn ngã tư theo **tính chất** — có cả nhánh bắc–nam và đông–tây.
+    const pick = [...g.intersections.values()].find((inter) => {
+      const inc = [...g.turns.values()].filter((t) => t.intersectionId === inter.id);
+      const has = (axis: "ns" | "ew") =>
+        inc.some((t) => {
+          const e = g.edges.get(t.fromEdgeId);
+          return e && (axis === "ns" ? Math.abs(e.tz) > 0.8 : Math.abs(e.tx) > 0.8);
+        });
+      return has("ns") && has("ew");
+    });
+    expect(pick).toBeDefined();
+    const J = pick!.id;
     const junction = g.intersections.get(J)!;
     expect(junction.signalized).toBe(true);
 

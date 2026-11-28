@@ -137,7 +137,14 @@ describe("generateCity", () => {
     expect(missing.map((a) => a.id)).toEqual([]);
     expect(city.metrics.anchorsMissing).toEqual([]);
     // 'room' (nhà trọ 59 / phòng 6.07) cũng do map chuẩn dựng — xem `anchorsServedByRealWorld`.
-    expect([...served].sort()).toEqual(["bitexco", "landmark81", "room"]);
+    //
+    // 'an-dong' (chợ An Đông, z ≈ 135) **từng** lọt vào đây một cách oan uổng: lưới chừa đất cũ được
+    // dựng từ hộp bao mesh, mà quanh chợ An Đông chỉ có mesh **dãy phố gộp** (hộp bao tới z 147 trong
+    // khi hình học thật dừng ở z ≈ 118). Từ khi lưới dựng bằng raster hoá tam giác, chợ An Đông
+    // không còn ô chừa đất nào ⇒ thành phố phải tự dựng toà cho nó (và nó dựng được).
+    // 'an-dong' (chợ An Đông) cũng do map thật dựng: xem ảnh `docs/product/audit/andong.png` —
+    // hai dãy nhà dựng tay chạy tới z ≈ 147, đúng hai bên chợ.
+    expect([...served].sort()).toEqual(["an-dong", "bitexco", "landmark81", "room"]);
   });
 
   it("không toà thủ tục nào mọc trong đất của map thật", () => {

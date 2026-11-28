@@ -1956,6 +1956,11 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
   // thiếu. Sự thật là mốc đó **đã có toà thật**, do map chuẩn dựng.
   if (realWorldOn) {
     for (const a of anchors) {
+      // Chợ An Đông (−14, 135) rơi vào đây vì **đã có chợ dựng tay**: ảnh
+      // `docs/product/audit/andong.png` cho thấy hai dãy nhà dựng tay x −26…−17 và x 3…10 chạy tới
+      // z ≈ 147, đúng hai bên chợ. Trước bản vá, lưới chừa đất cũ (hộp bao) chỉ phủ tới z ≈ 118 nên
+      // chợ An Đông bị coi là đất trống và thành phố dựng một cái chợ thứ hai đè lên dãy nhà thật —
+      // đúng chỗ tôi từng tưởng là "thành phố dựng được". Giờ nó được ghi nhận như Bitexco/Landmark.
       if (inRealWorld(a.x, a.z, REAL_WORLD_BUILD_MARGIN_M) && !anchorsServedByRealWorld.includes(a.id)) {
         anchorsServedByRealWorld.push(a.id);
       }

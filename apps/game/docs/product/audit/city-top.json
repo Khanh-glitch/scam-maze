@@ -2,13 +2,13 @@
   "report": {
     "khung (m)": "1220 × 790",
     "tuyến": 139,
-    "nhà (đặc)": 4799,
+    "nhà (đặc)": 4579,
     "khối": 55,
     "cặp nhà chồng nhau": 0,
     "diện tích chồng (m²)": 0,
     "nhà lấn lòng đường (thật, > 0,7 m)": 0,
-    "nhà chạm nhựa trong dung sai (≤ 0,7 m)": 82,
-    "mức lấn sâu nhất (m)": 0.6,
+    "nhà chạm nhựa trong dung sai (≤ 0,7 m)": 75,
+    "mức lấn sâu nhất (m)": 0.57,
     "mẫu tuyến nằm trong nhà": 0
   },
   "worst": [],
@@ -62,6 +62,12 @@
       "street": "st-z--34"
     },
     {
+      "id": "bd-574",
+      "d": 10.11,
+      "need": 10.6,
+      "street": "st-z-320"
+    },
+    {
       "id": "bd-652",
       "d": 6.34,
       "need": 6.4,
@@ -78,12 +84,6 @@
       "d": 3.5,
       "need": 3.6,
       "street": "st-z-211"
-    },
-    {
-      "id": "bd-878",
-      "d": 5.96,
-      "need": 6.4,
-      "street": "st-z--176"
     }
   ],
   "throughAt": []

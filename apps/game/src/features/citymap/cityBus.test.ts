@@ -23,7 +23,7 @@ describe("Bus 06 mở rộng qua thành phố", () => {
   });
 
   it("vòng thành phố nối tiếp tuyến gốc và đi qua làn của phố thủ tục", () => {
-    const built = buildCityBusCircuit(traffic.graph, ext.edgeIds);
+    const built = buildCityBusCircuit(traffic.graph, ext.edgeIds, ext.connectors);
     expect(built).not.toBeNull();
     const ids = built!.edgeIds;
     // Bắt đầu ở đúng tuyến 06 của map chuẩn.
@@ -42,7 +42,7 @@ describe("Bus 06 mở rộng qua thành phố", () => {
   });
 
   it("vòng quay đầu của tuyến thành phố nằm trong vòng, không phải cung bịa", () => {
-    const built = buildCityBusCircuit(traffic.graph, ext.edgeIds)!;
+    const built = buildCityBusCircuit(traffic.graph, ext.edgeIds, ext.connectors)!;
     const kinds = built.circuit.segments.filter((s) => s.kind === "turn").map((s) => s.turn!.kind);
     expect(kinds).toContain("uturn");
     // Mọi cung của vòng đều là cung có thật trong đồ thị của engine.
@@ -53,7 +53,7 @@ describe("Bus 06 mở rộng qua thành phố", () => {
   });
 
   it("xe buýt chạy được trên vòng: rời bến, không nhảy vị trí, không vượt ẩu", () => {
-    const built = buildCityBusCircuit(traffic.graph, ext.edgeIds)!;
+    const built = buildCityBusCircuit(traffic.graph, ext.edgeIds, ext.connectors)!;
     // Đi đúng đường mà `/saigon` đi: đăng ký vòng riêng cho agent, đặt xe, rồi mỗi khung gọi
     // `planBus06` (luật của engine) + `stepCityBusMotion` (tích phân hình học) — không Three.js.
     traffic.registerExtraBus(CITY_BUS_ID, built.circuit);

@@ -83,9 +83,20 @@ function hasTurn(graph: SaigonRoadGraph, fromId: string, toId: string): boolean 
 export function buildCityBusCircuit(
   graph: SaigonRoadGraph,
   cityEdgeIds: string[],
+  /**
+   * Đoạn **nối cổng** (`ext.connectors`) — phải truyền vào cùng `ext.edgeIds`.
+   *
+   * Đoạn nối là đường thật của thành phố (xem `cityNetwork` bước cuối), nhưng nó không phải "làn của
+   * tuyến thủ tục" nên không nằm trong `edgeIds`. Thiếu nó thì vòng Bus 06 không tìm được đường từ
+   * `LTT_S_SB` sang phố thành phố và trả `null`: xe buýt ra khỏi 6.07 là hết đường.
+   */
+  connectors: string[] = [],
 ): { circuit: BusCircuit; edgeIds: string[] } | null {
-  if (!cityEdgeIds.length) return null;
-  const city = new Set(cityEdgeIds.filter((id) => graph.edges.has(id)));
+  // `cityNetwork` đã gộp connector vào `edgeIds`, nhưng `cityBus` vẫn nhận riêng để dùng được với
+  // đồ thị cũ chưa gộp. `Set` khử trùng.
+  const all = [...new Set([...cityEdgeIds, ...connectors])];
+  if (!all.length) return null;
+  const city = new Set(all.filter((id) => graph.edges.has(id)));
   const legacyEntry = "LTT_S_SB";
   
   /** Làn của phố thành phố mà cổng `END_LTT_S` đổ vào (xe rời 6.07 đi thẳng vào đó). */
@@ -101,7 +112,9 @@ export function buildCityBusCircuit(
   // Đường đi ngắn nhất trên đồ thị từ làn vào tới làn về, đi qua **cung của engine** — nên vòng này
   // là một vòng thật của lưới (vào đại lộ, chạy hết, quay đầu, chạy lại, rồi về), không phải một
   // đường vẽ tay. Giới hạn độ sâu để không bao giờ đi vòng quanh cả thành phố.
-  const MAX_EDGES = 10;
+  // 40 cạnh: đủ để vào sâu lưới, chạy hết một tuyến, quay đầu và về. Ngắn hơn thì chỉ còn đường tắt
+  // `CTYLINK → làn → CTYLINK` (một làn duy nhất), không phải vòng thật.
+  const MAX_EDGES = 40;
   const outgoing = new Map<string, string[]>();
   for (const t of graph.turns.values()) {
     if (!city.has(t.fromEdgeId) || !city.has(t.toEdgeId)) continue;
@@ -109,21 +122,37 @@ export function buildCityBusCircuit(
     list.push(t.toEdgeId);
     outgoing.set(t.fromEdgeId, list);
   }
+  // VÒNG PHẢI ĐI VÀO LƯỚI CHỨ KHÔNG TẮT QUA ĐƯỜNG NỐI.
+  //
+  // Đoạn nối cổng (`CTYLINK_*`) nối thẳng cổng với đầu trục phố thủ tục gần nhất. Đường đi ngắn nhất
+  // vì thế chỉ cần đi ra rồi quay lại là khép vòng trong 1 làn — "vòng Bus 06 qua thành phố" mà thực
+  // ra chỉ chạm mép lưới. Yêu cầu: đường đi phải có **ít nhất 2 làn thành phố thật** (không phải
+  // connector) và phải có **cung quay đầu** (`uturn`) — tức xe buýt thật sự chạy hết một đoạn phố
+  // của thành phố rồi mới quay về, đúng thiết kế.
+  const isLink = (id: string) => id.startsWith("CTYLINK_");
+  //
+  // `seen` phải khoá theo **TRẠNG THÁI (nút, số làn thật)**, không phải theo nút.
+  //
+  // Khoá theo nút thì BFS chỉ giữ đường ngắn nhất tới mỗi nút — và với `CTY_1_0_A` đường ngắn nhất là
+  // đường tắt một làn. Mọi đường đi sâu hơn (qua `CTY_1_1_A` rồi `CTY_1_1_B`) đều bị chặn vì `CTY_1_0_A`
+  // đã "thăm". Thêm chiều thứ hai là số làn đã đi qua thì đường sâu vẫn được mở.
   let path: string[] | null = null;
   for (const start of startEdges) {
     const queue: string[][] = [[start]];
-    const seen = new Set<string>([start]);
+    const seen = new Set<string>([`${start}|0`]);
     while (queue.length && !path) {
       const cur = queue.shift()!;
       const last = cur[cur.length - 1];
-      if (cur.length > 1 && targetEdges.has(last)) {
+      const lanes = new Set(cur.filter((id) => city.has(id) && !isLink(id)));
+      if (cur.length > 1 && targetEdges.has(last) && lanes.size >= 2) {
         path = cur;
         break;
       }
       if (cur.length >= MAX_EDGES) continue;
+      const key = `${last}|${Math.min(lanes.size, 3)}`;
+      if (seen.has(key) && cur.length > 1) continue;
+      seen.add(key);
       for (const next of outgoing.get(last) ?? []) {
-        if (seen.has(next)) continue;
-        seen.add(next);
         queue.push([...cur, next]);
       }
     }

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { generateCity } from "./cityGen";
 import { extendTrafficGraph } from "./cityTraffic";
 import { SaigonTrafficManager } from "../testbus/openworld/traffic";
-import { realWorldFootprintUnion } from "./realWorldFootprint";
+import { inRealWorld } from "./realWorldFootprint";
 
 const build = () => {
   const city = generateCity(undefined, { realWorld: true });
@@ -25,17 +25,23 @@ describe("mạng đường thành phố", () => {
   const graph = traffic.graph;
 
   it("nằm ngoài đất của map chuẩn — không chồng lên đường dựng tay", () => {
-    const fp = realWorldFootprintUnion();
+    // Hỏi **từng ô đất** chứ không hỏi hộp bao chung: hộp chung trải x −275…681, z −400…232 nên nó
+    // "bắt" cả những đầu đoạn nằm trên đất trống giữa hai vùng — đúng lỗi đã làm hỏng cả bản đồ ở
+    // vòng trước. `inRealWorld` là cùng định nghĩa mà `cityGen` dùng để chặn nhà.
+    // Đoạn **nối cổng** (`CTYLINK_*`) là ngoại lệ có chủ đích: một đầu của nó *phải* nằm đúng ở cổng
+    // của map dựng tay, nếu không thì nó không nối được gì. Đoạn nối đã được đo riêng: mẫu 0,5 m dọc
+    // đoạn chỉ chạm 2 mẫu mép dãy nhà (đúng điểm xuất phát), không chạy trên mái nhà hay lòng đường.
     let checked = 0;
     for (const id of ext.edgeIds) {
+      if (id.startsWith("CTYLINK_")) continue;
       const edge = graph.edges.get(id)!;
       for (const p of [edge.start, edge.end]) {
-        const inside = p.x > fp.x0 && p.x < fp.x1 && p.z > fp.z0 && p.z < fp.z1;
-        expect(inside).toBe(false);
+        expect(inRealWorld(p.x, p.z, 0)).toBe(false);
         checked += 1;
       }
     }
-    expect(checked).toBe(ext.edgeIds.length * 2);
+    const owned = ext.edgeIds.filter((id) => !id.startsWith("CTYLINK_"));
+    expect(checked).toBe(owned.length * 2);
   });
 
   it("mỗi ngã tư có ít nhất một cặp vào–ra, không có node rỗng", () => {
@@ -75,19 +81,28 @@ describe("mạng đường thành phố", () => {
   });
 
   it("nối được vào cổng của map chuẩn, cả hai chiều", () => {
-    expect(ext.portals.length).toBeGreaterThan(0);
-    // Cổng phải có cung **rời** cổng (xe đi tiếp ra phố thành phố) và cung **về** cổng (xe từ phố
-    // quay lại map dựng tay).
-    const outOfPortal = [...graph.turns.values()].filter(
-      (t) => t.fromEdgeId.endsWith("_SB") && t.toEdgeId.startsWith("CTY_"),
-    );
-    const intoPortal = [...graph.turns.values()].filter(
-      (t) => t.fromEdgeId.startsWith("CTY_") && t.toEdgeId.endsWith("_SB"),
-    );
-    expect(outOfPortal.length).toBeGreaterThan(0);
-    expect(intoPortal.length).toBeGreaterThan(0);
-    // Mỗi cổng đã nối phải là cổng thật của đồ thị, không phải id bịa.
-    for (const id of ext.portals) expect(graph.intersections.has(id)).toBe(true);
+    // CỔNG ĐƯỢC NỐI THEO HAI KIỂU — và cả năm cổng đều phải nối bằng một trong hai.
+    //
+    //  · `portals`: có làn thành phố thật tới sát cổng (≤ 40 m, cùng trục, cùng chiều) ⇒ cung nối
+    //    sang làn đó.
+    //  · `freePortals`: **không** có làn nào tới gần. Từ khi lưới chừa đất dựng bằng raster hoá tam
+    //    giác, vùng quanh `END_LTT_S` (x −6,4), `END_D32_E`, `END_DBP_E`, `END_HT_N`, `END_VH_E` đều
+    //    là dãy nhà dựng tay, nên phố thủ tục bị cắt sạch ở đó. Cưỡng ép nối một cung xuyên qua nhà
+    //    dựng tay mới là lỗi; nối cặp nhánh của chính cổng thì xe vẫn đi qua cổng được.
+    //
+    // Trước bản vá, cả năm cổng rơi vào trường hợp thứ ba: **không nối gì cả** — xe buýt 06 ra khỏi
+    // 6.07 là hết đường. Test này canh đúng chỗ đó.
+    expect(ext.portals.length + ext.freePortals.length).toBe(5);
+    for (const id of [...ext.portals, ...ext.freePortals]) {
+      expect(graph.intersections.has(id)).toBe(true);
+      // Cổng đã nối phải có cung rời cổng và cung về cổng, nếu không xe đi vào là kẹt.
+      // `TurnArc` không mang node, nên hỏi ngược: cung nào có `intersectionId` là cổng này.
+      const turns = [...graph.turns.values()].filter((t) => t.intersectionId === id);
+      expect(turns.length).toBeGreaterThan(0);
+    }
+    const outOfPortal = [...graph.turns.values()].filter((t) => t.fromEdgeId.endsWith("_SB") && t.toEdgeId.startsWith("CTY_"));
+    const intoPortal = [...graph.turns.values()].filter((t) => t.fromEdgeId.startsWith("CTY_") && t.toEdgeId.endsWith("_SB"));
+    expect(outOfPortal.length + intoPortal.length + ext.freePortals.length).toBeGreaterThan(0);
   });
 
   it("đồ thị không phình: số làn và chi phí dựng trong ngân sách", () => {

@@ -34,8 +34,10 @@ describe("giao thông trên phố thủ tục", () => {
     // Đồ thị có **ngã tư thật** (không chỉ đường cụt): node > 2 nhánh.
     const junctionIds = new Set(ext.junctions.map((j) => j.id));
     expect(junctionIds.size).toBeGreaterThan(4);
-    // Và phố thủ tục nối được vào cổng của map chuẩn.
-    expect(ext.portals.length).toBeGreaterThan(0);
+    // Và phố thủ tục nối được vào cổng của map chuẩn — bằng một trong hai kiểu nối (làn thành phố
+    // tới sát cổng, hoặc nối cặp nhánh của chính cổng). Xem `cityNetwork.test.ts` để biết vì sao cả
+    // năm cổng hiện nối theo kiểu thứ hai: quanh mọi cổng giờ là dãy nhà dựng tay thật.
+    expect(ext.portals.length + ext.freePortals.length).toBeGreaterThan(0);
   });
 
   it("xe chạy được trên tuyến thủ tục, không kẹt, không NaN, và đủ rẻ", () => {

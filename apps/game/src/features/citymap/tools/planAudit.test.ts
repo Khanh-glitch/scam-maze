@@ -42,7 +42,13 @@ describe("mặt bằng thành phố", () => {
 
   it("giữ đủ nhà và đủ khối — vá lỗi không được làm thành phố rỗng đi", () => {
     // Trước bản vá: 4 804 nhà đặc. Vá bằng cách dọn nhà thì số này tụt; vá đúng thì gần như giữ nguyên.
-    expect(findings.report["nhà (đặc)"] as number).toBeGreaterThan(4700);
+    //
+    // Ngưỡng đã hạ **có chủ ý**, một lần, khi lưới chừa đất được dựng lại bằng raster hoá hình học
+    // dựng tay (lưới cũ là hộp bao nên bỏ sót gần nửa hình học thật). Chừa đúng đất thật thì bớt
+    // được những lô từng mọc đè lên nhà dựng tay: 4 804 → **4 579**. Đây là mất nhà SAI, không phải
+    // mất nhà đúng: `realClearance.test.ts` canh 0 nhà đè hình học thật, và cổng "nhà lấn lòng
+    // đường = 0" ở trên vẫn xanh. Đừng hạ tiếp con số này mà không có lý do đo được.
+    expect(findings.report["nhà (đặc)"] as number).toBeGreaterThan(4500);
     expect(findings.report["khối"] as number).toBeGreaterThan(45);
     expect(findings.report["tuyến"] as number).toBeGreaterThan(130);
   });
