@@ -4,6 +4,8 @@ import { addCityLayer } from "./cityLayer";
 import { extendTrafficGraph, spawnCityVehicles } from "./cityTraffic";
 import { OpenWorldEngine } from "../testbus/openworld/world/OpenWorldEngine";
 import { loadStreetFurniture } from "../khupho/world/streetFurniture";
+import { buildCoreWorld } from "./coreWorld";
+import { createCoreWorldAttachment, type CoreWorldAttachment } from "./coreWorldAttachment";
 
 /**
  * `/saigon` — SÀI GÒN 2026, chạy trên **chính runtime của map chuẩn**.
@@ -29,6 +31,8 @@ export function SaigonEnginePage({ onBackToMenu }: { onBackToMenu?: () => void }
     const el = mountRef.current;
     if (!el) return;
     let engine: OpenWorldEngine | null = null;
+    let coreAttachment: CoreWorldAttachment | null = null;
+    let frameId = 0;
     let cancelled = false;
     const qs = new URLSearchParams(window.location.search);
 
@@ -40,6 +44,7 @@ export function SaigonEnginePage({ onBackToMenu }: { onBackToMenu?: () => void }
 
         setStatus("Đang dựng phố Lý Thái Tổ và nhà trọ 59…");
         engine = new OpenWorldEngine(el, undefined);
+        coreAttachment = createCoreWorldAttachment(engine.scene);
         if (cancelled) {
           engine.dispose();
           return;
@@ -83,6 +88,45 @@ export function SaigonEnginePage({ onBackToMenu }: { onBackToMenu?: () => void }
         engine.renderer.shadowMap.needsUpdate = true;
         const buildMs = Math.round(performance.now() - t0);
 
+        // Cắm lại khu phố đang chơi được của game vào đúng khoảng đất `city.core` đã chừa sẵn.
+        // `onWorldReady` cho phần nhà/đường hiện ra sớm; người, xe và props hoàn thiện sau đó.
+        const coreEnabled = Boolean(city.core.streetId && qs.get("core") !== "0");
+        if (coreEnabled) {
+          const coreBuildStarted = performance.now();
+          const attachment = coreAttachment;
+          void buildCoreWorld(city.core.x, city.core.z, {
+            onWorldReady: (root) => {
+              attachment?.attachRoot(root);
+              if (!cancelled && engine) engine.renderer.shadowMap.needsUpdate = true;
+            },
+            humans: qs.get("humans") === "1",
+            baothu: qs.get("baothu") === "1",
+            nolife: qs.get("nolife") === "1",
+          })
+            .then((world) => {
+              if (cancelled || !attachment) {
+                world.dispose();
+                return;
+              }
+              attachment.attachWorld(world);
+              if (engine) engine.renderer.shadowMap.needsUpdate = true;
+              console.info(
+                "[saigon] khu phố gốc dựng trong",
+                Math.round(performance.now() - coreBuildStarted),
+                "ms ·",
+                world.houses.length,
+                "nhà ·",
+                world.loaded.props,
+                "props",
+              );
+            })
+            .catch((err) => {
+              if (cancelled) return;
+              console.error("[saigon] khu phố gốc không dựng được", err);
+              setError(err instanceof Error ? err.message : String(err));
+            });
+        }
+
         // Giao thông thành phố đi vào **cùng** bộ mô phỏng của engine: cùng đèn, cùng luật, cùng
         // hàng đợi ACC/IDM+ — không phải một vòng lặp xe thứ hai.
         const extension = extendTrafficGraph(engine.traffic.graph, city, { maxCorridors: 10, radiusM: 520 });
@@ -114,16 +158,22 @@ export function SaigonEnginePage({ onBackToMenu }: { onBackToMenu?: () => void }
           "· cờ phần mềm",
           software,
         );
-        // Giữ tham chiếu để shader gió của cây chạy theo thời gian của engine (engine đã tự vẽ
-        // scene; uniform này chỉ cần một giá trị thời gian, đặt ở đây để không đụng vòng lặp).
+        // Không tạo vòng render thứ hai: OpenWorldEngine tiếp tục vẽ scene; vòng nhẹ này chỉ cập
+        // nhật đời sống của khu phố gốc và uniform gió của cây trong chính scene ấy.
         const wind = layer.wind;
-        if (wind) {
-          const tick = () => {
-            if (!wind.uTime) return;
-            wind.uTime.value = performance.now() / 1000;
-            requestAnimationFrame(tick);
+        if (wind || coreEnabled) {
+          let previousTime = performance.now();
+          let elapsedSeconds = 0;
+          const tick = (now: number) => {
+            if (cancelled) return;
+            const dt = Math.min(0.05, Math.max(0, (now - previousTime) / 1000));
+            previousTime = now;
+            elapsedSeconds += dt;
+            coreAttachment?.update(dt, elapsedSeconds);
+            if (wind?.uTime) wind.uTime.value = now / 1000;
+            frameId = requestAnimationFrame(tick);
           };
-          requestAnimationFrame(tick);
+          frameId = requestAnimationFrame(tick);
         }
         if (qs.get("t")) {
           const [x, z] = qs.get("t")!.split(",").map(Number);
@@ -139,6 +189,8 @@ export function SaigonEnginePage({ onBackToMenu }: { onBackToMenu?: () => void }
 
     return () => {
       cancelled = true;
+      if (frameId) cancelAnimationFrame(frameId);
+      coreAttachment?.dispose();
       engine?.dispose();
     };
   }, []);
