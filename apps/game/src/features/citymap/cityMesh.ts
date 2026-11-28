@@ -65,6 +65,13 @@ export interface CityMesh {
     props: number;
     minY: number;
     maxY: number;
+    transitionBelt: {
+      lowRiseBuildings: number;
+      surfaceTiles: number;
+      curbs: number;
+      trees: number;
+      lamps: number;
+    };
   };
 }
 
@@ -105,6 +112,28 @@ const hash01 = (n: number): number => {
   return s - Math.floor(s);
 };
 
+const overlapsRect = (
+  a: { x0: number; x1: number; z0: number; z1: number },
+  b: { x0: number; x1: number; z0: number; z1: number },
+): boolean => Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.z1, b.z1) > Math.max(a.z0, b.z0);
+
+const rectGap = (
+  a: { x0: number; x1: number; z0: number; z1: number },
+  b: { x0: number; x1: number; z0: number; z1: number },
+): number => {
+  const dx = Math.max(0, b.x0 - a.x1, a.x0 - b.x1);
+  const dz = Math.max(0, b.z0 - a.z1, a.z0 - b.z1);
+  return Math.hypot(dx, dz);
+};
+
+const pointSegmentDistance = (x: number, z: number, ax: number, az: number, bx: number, bz: number): number => {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / lenSq)) : 0;
+  return Math.hypot(x - ax - vx * t, z - az - vz * t);
+};
+
 const inset = (r: CityBuilding, k: number) => {
   const ix = Math.min((r.x1 - r.x0) * k, (r.x1 - r.x0) / 2 - 1.5);
   const iz = Math.min((r.z1 - r.z0) * k, (r.z1 - r.z0) / 2 - 1.5);
@@ -132,6 +161,8 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
   const byDistrict = new Map(city.districts.map((d) => [d.id, d]));
   let towers = 0;
   let gabledRoofs = 0;
+  let transitionLowRiseBuildings = 0;
+  const transitionEnabled = city.metrics.anchorsServedByRealWorld.length > 0;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let parts = 0;
@@ -410,7 +441,15 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
     const base = b.anchor ? "#9aa3ad" : palette[pickIdx];
     const w = b.x1 - b.x0;
     const d = b.z1 - b.z0;
-    const h = b.heightM;
+    const mapGap = transitionEnabled
+      ? Math.min(...REAL_WORLD_RECTS.map((r) => rectGap(b, r)))
+      : Number.POSITIVE_INFINITY;
+    // First row of procedural frontage after the protected 18 m building setback stays low-rise;
+    // its complete wall + roof silhouette is capped at 12 m without moving any footprint.
+    const transitionBuilding = !b.anchor && mapGap <= REAL_WORLD_BUILD_MARGIN_M + 16;
+    const h = transitionBuilding ? Math.min(b.heightM, 9.6) : b.heightM;
+    const visualFloors = transitionBuilding ? Math.min(b.floors, 3) : b.floors;
+    if (transitionBuilding) transitionLowRiseBuildings += 1;
     const cx = (b.x0 + b.x1) / 2;
     const cz = (b.z0 + b.z1) / 2;
     const tileC = TILE[Math.floor(hash01(b.x1 + b.z1) * TILE.length) % TILE.length];
@@ -485,8 +524,8 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
         }
       }
       // ban công nhà ở (2–4 tầng)
-      if ((klass === "residential" || klass === "market") && b.floors >= 2 && b.floors <= 4 && faceLen > 3.4) {
-        for (let f = 1; f < b.floors; f += 1) {
+      if ((klass === "residential" || klass === "market") && visualFloors >= 2 && visualFloors <= 4 && faceLen > 3.4) {
+        for (let f = 1; f < visualFloors; f += 1) {
           decal(f * 3.2 + 0.1, 0.14, 0.45, 0.0, faceLen * 0.9, mixHex(base, "#ffffff", 0.16));
         }
       }
@@ -508,7 +547,7 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       continue;
     }
 
-    const isTower = (b.floors >= 9 || b.anchor === "bitexco") && w > 7.5 && d > 7.5;
+    const isTower = !transitionBuilding && (visualFloors >= 9 || b.anchor === "bitexco") && w > 7.5 && d > 7.5;
     if (isTower) {
       const minSide = Math.min(w, d);
       const wide = minSide >= 14;
@@ -549,10 +588,11 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
 
     const roofPick = hash01(b.x0 * 5.3 + b.z1 * 3.7);
     const wantGable = b.kind === "market"
-      || ((klass === "residential" || klass === "market") && b.floors <= 3 && w > 3 && d > 3 && w < 26 && roofPick < 0.55);
-    const sheetRoof = !wantGable && (klass === "residential" || klass === "market") && b.floors <= 3 && roofPick > 0.85;
+      || ((klass === "residential" || klass === "market") && visualFloors <= 3 && w > 3 && d > 3 && w < 26 && roofPick < 0.55);
+    const sheetRoof = !wantGable && (klass === "residential" || klass === "market") && visualFloors <= 3 && roofPick > 0.85;
     if (wantGable) {
-      const rise = b.kind === "market" ? Math.min(5.5, Math.min(w, d) * 0.14) : Math.min(2.4, Math.min(w, d) * 0.2);
+      const desiredRise = b.kind === "market" ? Math.min(5.5, Math.min(w, d) * 0.14) : Math.min(2.4, Math.min(w, d) * 0.2);
+      const rise = transitionBuilding ? Math.min(desiredRise, Math.max(0, 12 - h)) : desiredRise;
       const alongX = w >= d;
       push(gables, {
         x: cx, y: h, z: cz,
@@ -565,9 +605,12 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       if (b.kind === "market") {
         const rl = (alongX ? w : d) * 0.78;
         const rc = mixHex("#d9d3c4", tileC, 0.25);
-        push(details, alongX
-          ? { x: cx, y: h + rise * 0.72, z: cz, sx: rl, sy: 1.5, sz: 3.0, color: rc }
-          : { x: cx, y: h + rise * 0.72, z: cz, sx: 3.0, sy: 1.5, sz: rl, color: rc });
+        const skylightHeight = transitionBuilding ? Math.min(1.5, Math.max(0, 12 - (h + rise * 0.72))) : 1.5;
+        if (skylightHeight > 0.2) {
+          push(details, alongX
+            ? { x: cx, y: h + rise * 0.72, z: cz, sx: rl, sy: skylightHeight, sz: 3.0, color: rc }
+            : { x: cx, y: h + rise * 0.72, z: cz, sx: 3.0, sy: skylightHeight, sz: rl, color: rc });
+        }
         for (let k = 1; k <= 3; k += 1) {
           const t = k / 4;
           push(details, alongX
@@ -602,7 +645,7 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       }
     }
     // bồn nước inox trên mái — chi tiết nhỏ nhưng là "chữ ký" của nhà ống Sài Gòn
-    if (!b.anchor && b.floors >= 2 && b.floors <= 6 && w > 3 && d > 3 && !wantGable && hash01(b.x0 * 1.7 + b.z1 * 2.3) > 0.45) {
+    if (!b.anchor && visualFloors >= 2 && visualFloors <= 6 && w > 3 && d > 3 && !wantGable && hash01(b.x0 * 1.7 + b.z1 * 2.3) > 0.45) {
       push(drums, {
         x: b.x0 + w * 0.3, y: h, z: b.z0 + d * 0.66,
         sx: 0.55, sy: 1.4, sz: 0.55, color: "#c9cdd2",
@@ -827,6 +870,178 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
     }
   }
 
+  // --- ĐAI CHUYỂN TIẾP quanh map dựng tay -------------------------------------------------------
+  // Những khoảng mặt đất còn trống trong setback 18 m được lát bằng đúng lớp hè/bó vỉa của phố.
+  // Mọi ô đều chia nhỏ trước rồi mới lọc: mặt phẳng dùng lề 2 m, cây/cột dùng lề nhà 18 m.
+  // Đường và lô procedural bị loại trước khi đặt để không phủ mặt nhựa hay đè lên nhà.
+  const transitionBelt = { lowRiseBuildings: transitionLowRiseBuildings, surfaceTiles: 0, curbs: 0, trees: 0, lamps: 0 };
+  if (transitionEnabled) {
+    const tile = 3;
+    const seenTiles = new Set<string>();
+    const treePositions: Array<{ x: number; z: number }> = [];
+    const lampPositions: Array<{ x: number; z: number }> = [];
+    const gapFromWorld = (x: number, z: number, r: (typeof REAL_WORLD_RECTS)[number]) => {
+      const dx = Math.max(r.x0 - x, 0, x - r.x1);
+      const dz = Math.max(r.z0 - z, 0, z - r.z1);
+      return Math.hypot(dx, dz);
+    };
+    const nearestWorldGap = (x: number, z: number) =>
+      Math.min(...REAL_WORLD_RECTS.map((r) => gapFromWorld(x, z, r)));
+    const blockedByBuilding = (x: number, z: number, radius: number) => {
+      const footprint = { x0: x - radius, x1: x + radius, z0: z - radius, z1: z + radius };
+      return city.buildings.some((b) => overlapsRect(footprint, b));
+    };
+    const blockedByWater = (x: number, z: number, radius: number) => {
+      const footprint = { x0: x - radius, x1: x + radius, z0: z - radius, z1: z + radius };
+      return city.water.some((w) => overlapsRect(footprint, w));
+    };
+    const blockedByStreet = (x: number, z: number, radius: number) => {
+      for (const street of city.streets) {
+        const walk = street.klass === "alley" ? 0.45 : street.klass === "avenue" ? 2.8 : 1.6;
+        for (let i = 1; i < street.points.length; i += 1) {
+          const [ax, az] = street.points[i - 1];
+          const [bx, bz] = street.points[i];
+          if (pointSegmentDistance(x, z, ax, az, bx, bz) <= street.widthM / 2 + walk + radius) return true;
+        }
+      }
+      return false;
+    };
+    const blockedByRoadway = (x: number, z: number, radius: number) => {
+      for (const street of city.streets) {
+        for (let i = 1; i < street.points.length; i += 1) {
+          const [ax, az] = street.points[i - 1];
+          const [bx, bz] = street.points[i];
+          if (pointSegmentDistance(x, z, ax, az, bx, bz) <= street.widthM / 2 + radius) return true;
+        }
+      }
+      return false;
+    };
+    const blockedByProp = (x: number, z: number, radius: number) =>
+      city.props.some((p) => Math.hypot(p.x - x, p.z - z) < radius + 2.2);
+    const clearForGround = (x: number, z: number, radius: number) =>
+      !blockedByBuilding(x, z, radius) && !blockedByWater(x, z, radius) && !blockedByStreet(x, z, radius);
+    const clearForStanding = (x: number, z: number, radius: number) =>
+      clearForGround(x, z, radius) && !blockedByProp(x, z, radius);
+    const snapToTile = (v: number) => (Math.floor(v / tile) + 0.5) * tile;
+    const addGroundTile = (x: number, z: number, curbSide?: "n" | "s" | "e" | "w") => {
+      x = snapToTile(x);
+      z = snapToTile(z);
+      const key = `${Math.round(x / tile)}:${Math.round(z / tile)}`;
+      if (seenTiles.has(key)) return;
+      seenTiles.add(key);
+      const tileRadius = (tile * Math.SQRT2) / 2;
+      if (!clearForGround(x, z, tileRadius)) return;
+      const surface: Part = { x, y: 0.1, z, sx: tile, sy: 0.14, sz: tile, color: "#8e8b86" };
+      if (partHitsRealMap(surface)) return;
+      flatBox(surface);
+      transitionBelt.surfaceTiles += 1;
+
+      // Dải đá ở mép ngoài của hè (khoảng cách 17 m từ biên đi được), nối tiếp sang lô thấp tầng.
+      if (!curbSide) return;
+      const toward = curbSide === "n" ? [0, -1] : curbSide === "s" ? [0, 1] : curbSide === "w" ? [-1, 0] : [1, 0];
+      const cx = x + toward[0] * 1.55;
+      const cz = z + toward[1] * 1.55;
+      const curb: Part = {
+        x: cx, y: 0.085, z: cz,
+        sx: curbSide === "n" || curbSide === "s" ? tile : 0.16,
+        sy: 0.17,
+        sz: curbSide === "e" || curbSide === "w" ? tile : 0.16,
+        color: "#bdb7a8",
+      };
+      if (clearForGround(cx, cz, tileRadius) && !partHitsRealMap(curb)) {
+        kerbBox(curb);
+        transitionBelt.curbs += 1;
+      }
+    };
+
+    for (const r of REAL_WORLD_RECTS) {
+      const sides = ["n", "s", "e", "w"] as const;
+      for (const side of sides) {
+        const alongX = side === "n" || side === "s";
+        const from = alongX ? r.x0 : r.z0;
+        const to = alongX ? r.x1 : r.z1;
+        for (let along = from + tile / 2; along < to; along += tile) {
+          for (let offset = 3.5; offset < REAL_WORLD_BUILD_MARGIN_M; offset += tile) {
+            const x = side === "w" ? r.x0 - offset : side === "e" ? r.x1 + offset : along;
+            const z = side === "n" ? r.z0 - offset : side === "s" ? r.z1 + offset : along;
+            addGroundTile(x, z, offset >= 15.5 ? side : undefined);
+          }
+        }
+      }
+    }
+
+    // Cây thật của `cityLayer` (SaigonBotanicalBatch), thưa 10 m; vị trí chỉ được nhận khi đã
+    // tránh nhà, đường, nước, props hiện có và qua lại bộ lọc 18 m của map dựng tay.
+    const addTransitionTree = (x: number, z: number) => {
+      if (nearestWorldGap(x, z) < REAL_WORLD_BUILD_MARGIN_M + 2.2 || !clearForStanding(x, z, 2.4)) return;
+      if (treePositions.some((p) => Math.hypot(p.x - x, p.z - z) < 8)) return;
+      const seed = x * 7.3 + z * 11.9;
+      const trunk: Part = { x, y: 0, z, sx: 0.28, sy: 2.7, sz: 0.28, color: "#584330" };
+      const canopy: Part = {
+        x, y: 2.2, z,
+        sx: 3.4 + hash01(seed) * 0.8,
+        sy: 3.8 + hash01(seed + 3.1) * 0.8,
+        sz: 3.4 + hash01(seed + 3.1) * 0.8,
+        color: hash01(seed + 7.7) > 0.55 ? "#4a6a41" : "#557a4b",
+      };
+      if (partHitsRealMap(trunk) || partHitsRealMap(canopy)) return;
+      push(trunks, trunk);
+      push(canopies, canopy);
+      treePositions.push({ x, z });
+      transitionBelt.trees += 1;
+    };
+    for (const r of REAL_WORLD_RECTS) {
+      for (const side of ["n", "s", "e", "w"] as const) {
+        const alongX = side === "n" || side === "s";
+        const from = alongX ? r.x0 + 5 : r.z0 + 5;
+        const to = alongX ? r.x1 - 4 : r.z1 - 4;
+        for (let along = from; along < to; along += 10) {
+          addTransitionTree(
+            side === "w" ? r.x0 - 22 : side === "e" ? r.x1 + 22 : along,
+            side === "n" ? r.z0 - 22 : side === "s" ? r.z1 + 22 : along,
+          );
+        }
+      }
+    }
+
+    // Cột đèn mỗi ~22 m, tay đèn quay vào khu phố gốc; vị trí cũng phải trống và cách đủ xa map.
+    const addTransitionLamp = (x: number, z: number, side: "n" | "s" | "e" | "w") => {
+      if (nearestWorldGap(x, z) < REAL_WORLD_BUILD_MARGIN_M + 2) return;
+      // Cột đèn đứng trên hè, sát mặt đường; chỉ cấm vùng xe chạy, không nhầm cả hè thành đường.
+      if (blockedByBuilding(x, z, 1.8) || blockedByWater(x, z, 1.8) || blockedByRoadway(x, z, 0.5) || blockedByProp(x, z, 1.8)) return;
+      if (treePositions.some((p) => Math.hypot(p.x - x, p.z - z) < 4.5)) return;
+      if (lampPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 18)) return;
+      const pole: Part = { x, y: 0, z, sx: 0.19, sy: 7.6, sz: 0.19, color: "#5a6066" };
+      if (partHitsRealMap(pole)) return;
+      push(poles, pole);
+      const ix = side === "w" ? 1 : side === "e" ? -1 : 0;
+      const iz = side === "n" ? 1 : side === "s" ? -1 : 0;
+      const hx = x + ix * 2.1;
+      const hz = z + iz * 2.1;
+      push(details, ix !== 0
+        ? { x: x + ix, y: 7.5, z, sx: 2.0, sy: 0.09, sz: 0.09, color: "#5a6066" }
+        : { x, y: 7.5, z: z + iz, sx: 0.09, sy: 0.09, sz: 2.0, color: "#5a6066" });
+      push(details, { x: hx, y: 7.78, z: hz, sx: 0.64, sy: 0.14, sz: 0.34, color: "#2a3034" });
+      push(details, { x: hx, y: 7.68, z: hz, sx: 0.52, sy: 0.06, sz: 0.24, color: "#ffdca4" });
+      lampPositions.push({ x, z });
+      transitionBelt.lamps += 1;
+    };
+    for (const r of REAL_WORLD_RECTS) {
+      for (const side of ["n", "s", "e", "w"] as const) {
+        const alongX = side === "n" || side === "s";
+        const from = alongX ? r.x0 + 11 : r.z0 + 11;
+        const to = alongX ? r.x1 - 5 : r.z1 - 5;
+        for (let along = from; along < to; along += 22) {
+          addTransitionLamp(
+            side === "w" ? r.x0 - 25 : side === "e" ? r.x1 + 25 : along,
+            side === "n" ? r.z0 - 25 : side === "s" ? r.z1 + 25 : along,
+            side,
+          );
+        }
+      }
+    }
+  }
+
   // --- nhãn mốc thật ---------------------------------------------------------------------------
   const anchorTops = new Map<string, { x: number; y: number; z: number }>();
   for (const b of city.buildings) {
@@ -876,6 +1091,7 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       maxY: Math.max(Number.isFinite(maxY) ? maxY : 0, ...(city.metrics.anchorsServedByRealWorld
         .map((id) => city.anchors.find((a) => a.id === id)?.heightM ?? 0)
         .concat(0))),
+      transitionBelt,
     },
   };
 };

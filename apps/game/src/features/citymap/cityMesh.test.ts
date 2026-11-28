@@ -50,6 +50,15 @@ describe("buildCityMesh", () => {
     expect(core?.name).toContain(city.core.streetName);
   });
 
+  it("đai chuyển tiếp có hè, bó vỉa, cây, đèn và mặt phố thấp tầng đã lọc", () => {
+    const belt = mesh.stats.transitionBelt;
+    expect(belt.surfaceTiles).toBeGreaterThan(0);
+    expect(belt.curbs).toBeGreaterThan(0);
+    expect(belt.lowRiseBuildings).toBeGreaterThan(0);
+    expect(belt.trees).toBeGreaterThan(0);
+    expect(belt.lamps).toBeGreaterThan(0);
+  });
+
   it("đường có bó vỉa: vỉa hè cao hơn lòng đường", () => {
     const road = mesh.flat.filter((b) => b.color === "#5a5964" || b.color === "#605e6b");
     const walk = mesh.flat.filter((b) => b.color === "#8e8b86");
