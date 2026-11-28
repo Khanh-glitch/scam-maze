@@ -49,7 +49,7 @@ export const addCityLayer = (scene: THREE.Scene, city: City, opts: CityLayerOpti
    */
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(9000, 9000),
-    new THREE.MeshLambertMaterial({ color: "#55544a" }),
+    new THREE.MeshLambertMaterial({ map: makeCityGroundTexture() }),
   );
   ground.name = "city-ground";
   ground.rotation.x = -Math.PI / 2;
@@ -227,6 +227,69 @@ const tiledSurface = (m: THREE.Material, tileMeters = 3.2): THREE.Material => {
   m.customProgramCacheKey = () => `city-tiled-${tileMeters.toFixed(2)}`;
   return m;
 };
+
+/** Seamless, deterministic soil mottling for the 9 km base plane; kept subtle to match engine ground. */
+function makeCityGroundTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#55544a";
+    ctx.fillRect(0, 0, size, size);
+
+    let state = 0x51a60f;
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 0x1_0000_0000;
+    };
+    const wrappedMottle = (cx: number, cy: number, rx: number, ry: number, rgb: string, alpha: number) => {
+      const xs = [0, ...(cx - rx < 0 ? [size] : []), ...(cx + rx > size ? [-size] : [])];
+      const ys = [0, ...(cy - ry < 0 ? [size] : []), ...(cy + ry > size ? [-size] : [])];
+      for (const dx of xs) for (const dy of ys) {
+        ctx.save();
+        ctx.translate(cx + dx, cy + dy);
+        ctx.scale(rx, ry);
+        const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        gradient.addColorStop(0, `rgba(${rgb},${alpha})`);
+        gradient.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = gradient;
+        ctx.fillRect(-1, -1, 2, 2);
+        ctx.restore();
+      }
+    };
+
+    // Large, low-contrast irregular patches (about 35–90 m at the chosen repeat scale).
+    for (let i = 0; i < 58; i += 1) {
+      const light = random() > 0.47;
+      wrappedMottle(
+        random() * size,
+        random() * size,
+        48 + random() * 115,
+        42 + random() * 105,
+        light ? "112,105,84" : "35,39,36",
+        0.025 + random() * 0.035,
+      );
+    }
+    // Fine soil grain is deliberately faint; it breaks up the flat Lambert plane without a noisy pattern.
+    for (let i = 0; i < 1500; i += 1) {
+      const x = random() * size;
+      const y = random() * size;
+      const radius = 0.5 + random() * 1.6;
+      const light = random() > 0.5;
+      wrappedMottle(x, y, radius, radius * (0.65 + random() * 0.7), light ? "145,135,108" : "25,29,27", 0.035);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(9000 / 256, 9000 / 256);
+  texture.anisotropy = 4;
+  return texture;
+}
 
 const addChunked = (
   scene: THREE.Scene,
