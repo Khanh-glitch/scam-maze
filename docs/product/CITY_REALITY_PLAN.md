@@ -1,6 +1,6 @@
 # KẾ HOẠCH — làm thành phố "đúng như thật", không còn hình nhân tạo
 
-Cập nhật: 2026-11-28 · nhánh `arena/3d9c58b4-scam-maze` · trạng thái: **xong L1–L12** (bảng số đo ở §5)
+Cập nhật: 2026-11-28 · nhánh `arena/3d9c58b4-scam-maze` · trạng thái: **xong L1–L12**; L13 (xe trên cung) **chưa kết luận** — xem §6 (bảng số đo ở §5)
 
 ## 0. Triết lí làm việc (bắt buộc, áp cho mọi bước)
 
@@ -138,3 +138,25 @@ Bất biến §3 giữ nguyên qua cả bảy bản vá: **112 làn · 67 giao l
 
 Ảnh: `apps/game/docs/product/audit/city-top.png` (toàn map), `city-z1..z3.png` (ba tỉ lệ),
 `city-traffic.png` (vệt xe 40 s chạy thật, nền tối + vệt dày 3 px cho dễ đọc).
+
+## 6. Việc còn treo: xe trên CUNG (L13)
+
+Đo được, ghi lại đầy đủ để lần sau không đo lại từ đầu — và để không ai nhầm là đã xong:
+
+- **Đoạn thẳng: sạch.** 11 785 mẫu (36 xe × 60 s, 10 Hz, chỉ đường `CTY_*`, chỉ khi `onTurn = false`),
+  độ lệch pháp tuyến so với tim đường: **0 mẫu** ngoài nửa bề rộng. Áp cho cả bản gốc và bản vá.
+- **Trên cung: có mẫu ra ngoài, nhưng phép đo cần ngưỡng đúng.** Đo bằng khoảng cách từ vị trí xe tới
+  điểm tương ứng trên cung bỏ `latOffset`, ngưỡng 4,6 m: bản gốc **1,31 %** (153/11 667), bản vá
+  **1,26 %** (148/11 785). Chênh lệch nằm trong nhiễu; ngưỡng 4,6 m lại không có cơ sở (cung `uturn`
+  quay đầu bán kính lớn là hợp lệ), nên **không dùng con số này để kết luận**.
+- **Bản vá đã thử và đã gỡ.** Gán `latOffset = targetLatOffset` khi vào cua cho đường `CTY_*` (đúng ca
+  quan sát được: `latOffset` 6,78 m của làn đại lộ 21,2 m còn mang sang đường 7,2 m). Kết quả: sửa được
+  ca đó nhưng **không đổi tỉ lệ tổng** (1,31 % → 1,26 %), nên đã `git checkout` gỡ bỏ. Điều đã học:
+  giới hạn phạm vi là bắt buộc — áp cùng một dòng cho mọi đường làm `greenFlow` đỏ (một xe đứng
+  **248 s** trong hộp ngã tư `DBP_W_EB__DBP_E_EB` của map dựng tay), và `bus06Loop` đỏ theo. Đường của
+  `cityNetwork` và đường dựng tay dùng hai quy ước làn **khác nhau**; mọi thay đổi phải lọc theo
+  `turn.id.startsWith("CTY_")`.
+- **Việc phải làm tiếp:** đo độ lệch trên cung **theo pháp tuyến của cung** (không dùng khoảng cách
+  Euclid), rồi so với nửa bề rộng **của đường đang rời và đang vào** — đó mới là đại lượng có ý nghĩa.
+  Chỉ khi đó mới biết 1 % kia là lỗi hay là `uturn` hợp lệ.
+
