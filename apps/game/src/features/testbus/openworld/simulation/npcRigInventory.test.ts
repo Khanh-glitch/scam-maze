@@ -71,6 +71,18 @@ describe("kho model người của LTT", () => {
     expect(missing).toEqual([]);
   });
 
+  it("danh sách cư dân LTT (`residents.names`) cũng phải có rig — cùng một `streetClips` lo clip", () => {
+    // `residents.ts` khai danh sách **riêng**; nó cũng đi qua `streetClips`, nên cùng bản vá họ xương.
+    // Nhưng nếu ai thêm một tên không có rig vào danh sách này, triệu chứng lại là "người đi bộ không
+    // có rig" — chỉ khác chỗ đứng.
+    const src = readFileSync("src/features/testbus/openworld/simulation/residents.ts", "utf8");
+    const block = src.slice(src.indexOf("const names = ["), src.indexOf("];", src.indexOf("const names = [")));
+    const names = [...block.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+    expect(names.length).toBeGreaterThan(10);
+    const broken = names.filter((n) => family(jointsOf(n)) === "none");
+    expect(broken).toEqual([]);
+  });
+
   it("ghi lại phân bố hai họ xương — đổi thành một họ là thay đổi có chủ ý, không lặng lẽ", () => {
     const ue = NPC_MODELS.filter((n) => family(jointsOf(n)) === "ue");
     const mixamo = NPC_MODELS.filter((n) => family(jointsOf(n)) === "mixamo");
