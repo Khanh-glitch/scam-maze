@@ -114,7 +114,7 @@ export function citySidewalkLanes(
 }
 
 /** Model NPC lấy từ đúng bộ của LTT (`residents.ts` lẫn `storyNpcs.ts` đều dùng những file này). */
-const NPC_MODELS = [
+export const NPC_MODELS = [
   "npc-alice",
   "npc-alan",
   "npc-sofia",
