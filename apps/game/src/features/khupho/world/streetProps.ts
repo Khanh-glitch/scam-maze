@@ -49,6 +49,8 @@ export async function loadStreetProps(
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(STREET_PROPS_GLB);
+  ctx.root.updateWorldMatrix(true, false);
+  const rootInverse = new THREE.Matrix4().copy(ctx.root.matrixWorld).invert();
   const placed: PlacedProp[] = [];
   for (const placement of placements) {
     const holder = gltf.scene.getObjectByName(placement.node);
@@ -82,8 +84,9 @@ export async function loadStreetProps(
     ctx.root.add(pivot);
     pivot.updateMatrixWorld(true);
     const world = new THREE.Box3().setFromObject(pivot);
+    const local = world.clone().applyMatrix4(rootInverse);
     const size = world.getSize(new THREE.Vector3());
-    ctx.phys.addCol({ x0: world.min.x, x1: world.max.x, y0: world.min.y, y1: world.max.y, z0: world.min.z, z1: world.max.z, enabled: true });
+    ctx.phys.addCol({ x0: local.min.x, x1: local.max.x, y0: local.min.y, y1: local.max.y, z0: local.min.z, z1: local.max.z, enabled: true });
     placed.push({ node: placement.node, group: pivot, size });
   }
   return placed;

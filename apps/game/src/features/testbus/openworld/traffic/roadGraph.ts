@@ -11,6 +11,23 @@ import type {
 
 const LUT_STEPS = 24;
 
+/** Đặc tả một làn đường đưa vào đồ thị; dùng chung cho `buildNetwork()` và cho phần mở rộng. */
+export interface CityEdgeSpec {
+  id: string;
+  streetName: string;
+  fromNode: string;
+  toNode: string;
+  axis: SignalAxis;
+  start: Vec2;
+  end: Vec2;
+  width?: number;
+  carLaneOffsets?: number[];
+  motoLatRange?: [number, number];
+  speedLimit?: number;
+  busStopS?: number;
+  curbObstructions?: { s: number; halfLen: number; latMin: number; latMax: number }[];
+}
+
 function evalCubicBezier(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t: number): {
   x: number;
   z: number;
@@ -175,21 +192,67 @@ export class SaigonRoadGraph {
     this.buildNetwork();
   }
 
-  private addEdge(spec: {
-    id: string;
-    streetName: string;
-    fromNode: string;
-    toNode: string;
-    axis: SignalAxis;
-    start: Vec2;
-    end: Vec2;
-    width?: number;
-    carLaneOffsets?: number[];
-    motoLatRange?: [number, number];
-    speedLimit?: number;
-    busStopS?: number;
-    curbObstructions?: { s: number; halfLen: number; latMin: number; latMax: number }[];
-  }) {
+  /**
+   * MỞ RỘNG ĐỒ THỊ RA NGOÀI MAP DỰNG TAY.
+   *
+   * Ba hàm dưới là cửa công khai cho thứ nằm ngoài `buildNetwork()`: thành phố sinh tự động
+   * (`features/citymap`) dựng thêm tuyến đường của nó vào **chính** đồ thị này, nên xe trên phố thủ
+   * tục vẫn dùng nguyên luật của map chuẩn — đèn QCVN 41:2024, ACC/IDM+, sublane, va chạm OBB —
+   * chứ không phải một bộ mô phỏng thứ hai. Không sửa gì trong `buildNetwork()`.
+   */
+  addCityEdge(spec: CityEdgeSpec): RoadEdge {
+    if (this.edges.has(spec.id)) throw new Error(`Edge đã tồn tại: ${spec.id}`);
+    this.addEdge(spec);
+    return this.edges.get(spec.id) as RoadEdge;
+  }
+
+  addCityIntersection(spec: Omit<IntersectionSpec, "turnIds" | "crosswalkIds">): void {
+    if (this.intersections.has(spec.id)) return;
+    this.addIntersection(spec);
+  }
+
+  /** Add a procedural-city zebra crossing to the same signal and vehicle-yield graph. */
+  addCityCrosswalk(spec: Omit<CrosswalkSpec, "length">): void {
+    if (this.crosswalks.has(spec.id)) return;
+    this.addCrosswalk(spec);
+    const crosswalk = this.crosswalks.get(spec.id);
+    if (!crosswalk) return;
+    const intersection = this.intersections.get(spec.intersectionId);
+    for (const turnId of intersection?.turnIds ?? []) {
+      const turn = this.turns.get(turnId);
+      if (turn && turnCrossesCrosswalk(turn, crosswalk) && !turn.crosswalks.includes(crosswalk.id)) {
+        turn.crosswalks.push(crosswalk.id);
+      }
+    }
+  }
+
+  /** Nối hai đầu tuyến bằng một cung (đường của thành phố chỉ cần `uturn` ở hai đầu cụt). */
+  addCityTurn(
+    intersectionId: string,
+    fromEdgeId: string,
+    toEdgeId: string,
+    kind: TurnKind,
+    opts?: { weight?: number; motoRtor?: boolean; handleScale?: number },
+  ): void {
+    if (this.turns.has(`${fromEdgeId}__${toEdgeId}`)) return;
+    this.addTurn(intersectionId, fromEdgeId, toEdgeId, kind, opts);
+
+    // City roads are attached after buildNetwork() has precomputed its original conflict matrices.
+    // Add the new arc to both sides of that same matrix so IntersectionManager keeps enforcing SAT
+    // turn reservations at procedural four-way junctions too.
+    const inter = this.intersections.get(intersectionId);
+    const added = this.turns.get(`${fromEdgeId}__${toEdgeId}`);
+    if (!inter || !added) return;
+    for (const id of inter.turnIds) {
+      if (id === added.id) continue;
+      const other = this.turns.get(id);
+      if (!other || !turnsConflict(added, other)) continue;
+      added.conflicts.add(other.id);
+      other.conflicts.add(added.id);
+    }
+  }
+
+  private addEdge(spec: CityEdgeSpec) {
     const dx = spec.end.x - spec.start.x;
     const dz = spec.end.z - spec.start.z;
     const length = Math.hypot(dx, dz);

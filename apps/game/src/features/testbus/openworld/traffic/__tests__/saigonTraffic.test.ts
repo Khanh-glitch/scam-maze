@@ -210,6 +210,36 @@ describe("Saigon Street Simulation Engine", () => {
     expect(testOBBvsOBB(a, far).hit).toBe(false);
   });
 
+  it("forecasts a city building as a stopped leader in the shared traffic collision system", () => {
+    const mgr = new SaigonTrafficManager();
+    const vehicle = mgr.spawnVehicle({
+      id: "STATIC_BUILDING_PROBE",
+      category: "car",
+      edgeId: "LTT_S_NB",
+      s: 38,
+      halfWidth: 0.92,
+      halfLength: 2.2,
+      speed: 7,
+    });
+    const forwardX = Math.sin(vehicle.yaw);
+    const forwardZ = Math.cos(vehicle.yaw);
+    const obstacleX = vehicle.x + forwardX * 8;
+    const obstacleZ = vehicle.z + forwardZ * 8;
+    mgr.setStaticObstacles([{
+      id: "city-building-test",
+      x0: obstacleX - 0.8,
+      x1: obstacleX + 0.8,
+      z0: obstacleZ - 0.8,
+      z1: obstacleZ + 0.8,
+    }]);
+    mgr.collisions.rebuild(mgr.vehicles);
+
+    const forecast = mgr.collisions.forecastHazards(vehicle, mgr.graph, 10_000, 3.2, 10_000, []);
+    expect(forecast.kind).toBe("static");
+    expect(forecast.gap).toBeGreaterThan(0);
+    expect(forecast.gap).toBeLessThan(8);
+  });
+
   it("integrates Bus 06 with signals and traffic yielding", () => {
     const mgr = new SaigonTrafficManager();
     mgr.registerBus06(-1.54, 0, Math.PI);

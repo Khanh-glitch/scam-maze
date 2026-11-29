@@ -1,0 +1,244 @@
+{
+  "generatedAt": "2026-11-27T14:10:07.584Z",
+  "seed": "scammaze-saigon-2026",
+  "generateMs": 4320,
+  "frame": {
+    "x0": -420,
+    "x1": 800,
+    "z0": -470,
+    "z1": 320,
+    "widthM": 1220,
+    "depthM": 790,
+    "km2": 0.964
+  },
+  "walkable": {
+    "m2": 477588.25,
+    "km2": 0.4776,
+    "pctOfLand": 53.9,
+    "components": 1,
+    "largestPct": 100,
+    "reachableFromRoomPct": 100,
+    "coverage45sPct": 97.2,
+    "worstMetres": 98.5
+  },
+  "built": {
+    "roofM2": 408612,
+    "roofPctOfLand": 46.1,
+    "buildings": 4327,
+    "blocks": 55,
+    "courts": 105,
+    "medianFloors": 4,
+    "maxHeightM": 461,
+    "grossFloorKm2": 4.013
+  },
+  "streets": {
+    "segments": 140,
+    "km": 27.1,
+    "hemKm": 12,
+    "kmPerKm2": 28.1,
+    "frontagePer100m": 8.8,
+    "functionsPer100m": 7.4,
+    "medianByClass": {
+      "construction": 16,
+      "residential": 16.9,
+      "tourist": 9.7,
+      "park": 9.1,
+      "corporate": 6.1,
+      "market": 18
+    },
+    "builtPct": 49.4,
+    "deadM": 610,
+    "deadPct": 47.9,
+    "deadStreet": "Cầu Thị Nghè"
+  },
+  "pois": {
+    "total": 2161,
+    "venues": 32,
+    "shops": 2129,
+    "perKm2": 4520,
+    "unreachable": [],
+    "medianMetresFromRoom": 415,
+    "withBeat": 12
+  },
+  "props": {
+    "total": 8154,
+    "per100m": 30.1
+  },
+  "districts": [
+    {
+      "id": "vuon-lai",
+      "ward": "Phường Vườn Lài",
+      "old": "Quận 10",
+      "klass": "residential",
+      "walkableM2": 69158,
+      "roofPct": 45.8,
+      "pois": 629,
+      "buildings": 1257,
+      "streets": 26,
+      "story": "nơi bị lừa",
+      "verb": "trốn / nợ / gọi vay"
+    },
+    {
+      "id": "hoa-hung",
+      "ward": "Phường Hòa Hưng",
+      "old": "Quận 10",
+      "klass": "construction",
+      "walkableM2": 100411,
+      "roofPct": 45.9,
+      "pois": 694,
+      "buildings": 1320,
+      "streets": 37,
+      "story": "tiền chảy qua công trình",
+      "verb": "chui rào / bán hàng rong / hối lộ"
+    },
+    {
+      "id": "cho-lon",
+      "ward": "Phường Chợ Lớn",
+      "old": "Quận 5",
+      "klass": "market",
+      "walkableM2": 33248,
+      "roofPct": 50.5,
+      "pois": 230,
+      "buildings": 397,
+      "streets": 14,
+      "story": "tiền mặt, vàng, cầm đồ",
+      "verb": "mặc cả / đổi tiền / cầm cố"
+    },
+    {
+      "id": "an-dong",
+      "ward": "Phường An Đông",
+      "old": "Quận 5",
+      "klass": "market",
+      "walkableM2": 24676,
+      "roofPct": 46.6,
+      "pois": 112,
+      "buildings": 228,
+      "streets": 9,
+      "story": "hàng hoá và tiền mặt",
+      "verb": "mua bán / đổi trả / cầm"
+    },
+    {
+      "id": "ben-thanh",
+      "ward": "Phường Bến Thành",
+      "old": "Quận 1",
+      "klass": "tourist",
+      "walkableM2": 86852,
+      "roofPct": 49,
+      "pois": 334,
+      "buildings": 667,
+      "streets": 23,
+      "story": "khách du lịch và tiền sạch",
+      "verb": "chụp ảnh / mua tour / đổi tiền"
+    },
+    {
+      "id": "sai-gon",
+      "ward": "Phường Sài Gòn",
+      "old": "Quận 1",
+      "klass": "corporate",
+      "walkableM2": 116418,
+      "roofPct": 40.2,
+      "pois": 83,
+      "buildings": 190,
+      "streets": 23,
+      "story": "tiền được hợp pháp hoá",
+      "verb": "ký hợp đồng / mở công ty / rửa tiền"
+    },
+    {
+      "id": "thanh-my-tay",
+      "ward": "Phường Thạnh Mỹ Tây",
+      "old": "Quận Bình Thạnh",
+      "klass": "park",
+      "walkableM2": 46826,
+      "roofPct": 50.6,
+      "pois": 79,
+      "buildings": 268,
+      "streets": 8,
+      "story": "đỉnh của thang tiền",
+      "verb": "gặp người giàu / bán dự án / bị tống tiền"
+    }
+  ],
+  "anchors": [
+    {
+      "id": "bitexco",
+      "name": "Bitexco Financial Tower",
+      "x": 443.4,
+      "z": -74.4,
+      "heightM": 262,
+      "ward": "sai-gon",
+      "year2026": "2 Hải Triều, Phường Sài Gòn"
+    },
+    {
+      "id": "landmark81",
+      "name": "Landmark 81",
+      "x": 680.8,
+      "z": -393.8,
+      "heightM": 461,
+      "ward": "thanh-my-tay",
+      "year2026": "720A Điện Biên Phủ, Phường Thạnh Mỹ Tây"
+    },
+    {
+      "id": "ben-thanh",
+      "name": "Chợ Bến Thành",
+      "x": 355.4,
+      "z": -82.9,
+      "heightM": 14,
+      "ward": "ben-thanh",
+      "year2026": "Phường Bến Thành"
+    },
+    {
+      "id": "binh-tay",
+      "name": "Chợ Bình Tây",
+      "x": -274.8,
+      "z": 232.1,
+      "heightM": 12,
+      "ward": "cho-lon",
+      "year2026": "Phường Chợ Lớn"
+    },
+    {
+      "id": "an-dong",
+      "name": "Chợ An Đông",
+      "x": -13.7,
+      "z": 135.4,
+      "heightM": 11,
+      "ward": "an-dong",
+      "year2026": "Phường An Đông"
+    },
+    {
+      "id": "tao-dan",
+      "name": "Công viên Tao Đàn",
+      "x": 259.7,
+      "z": -117.4,
+      "heightM": 0,
+      "ward": "ben-thanh",
+      "year2026": "Phường Bến Thành"
+    },
+    {
+      "id": "metro-ben-thanh",
+      "name": "Ga Metro Bến Thành",
+      "x": 354.1,
+      "z": -67.7,
+      "heightM": 8,
+      "ward": "ben-thanh",
+      "year2026": "Tuyến 1, ga ngầm"
+    },
+    {
+      "id": "metro-hoa-hung",
+      "name": "Ga Hòa Hưng (ST04)",
+      "x": -106.6,
+      "z": 45.6,
+      "heightM": 0,
+      "ward": "hoa-hung",
+      "year2026": "Tuyến 2 Bến Thành–Tham Lương, khởi công 15/1/2026"
+    },
+    {
+      "id": "room",
+      "name": "Phòng 6.07",
+      "x": 0,
+      "z": 0,
+      "heightM": 12,
+      "ward": "vuon-lai",
+      "year2026": "Hẻm 462/14 Lý Thái Tổ, Phường Vườn Lài"
+    }
+  ],
+  "mismatch": []
+}

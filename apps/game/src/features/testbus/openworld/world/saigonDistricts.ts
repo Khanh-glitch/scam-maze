@@ -50,6 +50,7 @@ import {
   type LongQ9TrafficReading,
 } from "../simulation/longQ9";
 import type { WorldStreamer } from "./WorldStreamer";
+import { isWithinOpenWorld as isWithinOpenWorldData } from "./openWorldBounds";
 import type { PooledLightSpec } from "./boardingHouse";
 import {
   createCorrugatedTinPBR,
@@ -176,6 +177,17 @@ function imageSignMat(file: string, aspect: number, fill: string, glow: string) 
   return mat;
 }
 
+export interface SaigonDistrictsOptions {
+  /**
+   * Vòng chân trời giả (11 cụm tháp tối màu + tấm nền 880 m) đặt quanh thế giới. Chỉ đúng khi map
+   * thật đứng **một mình** trong scene của `/testbus`: nó thay cho thành phố ở phía xa.
+   *
+   * Trong `/saigon` thì Sài Gòn thật đã ở đó rồi — vòng chân trời giả thành 11 khối đen lơ lửng
+   * giữa phố, nên `realWorld.ts` tắt nó đi. Mặc định `true` để `/testbus` giữ nguyên như cũ.
+   */
+  horizon?: boolean;
+}
+
 export function buildSaigonDistricts(
   scene: T.Scene,
   streamer: WorldStreamer,
@@ -183,6 +195,7 @@ export function buildSaigonDistricts(
   onAssetLoaded?: (obj: T.Object3D) => void,
   trafficMgr?: SaigonTrafficManager,
   humanPresence?: HumanPresenceSystem,
+  options: SaigonDistrictsOptions = {},
 ): SaigonDistricts {
   const presenceCleanups: (() => void)[] = [];
   const root = new T.Group();
@@ -1360,7 +1373,8 @@ export function buildSaigonDistricts(
   // Strictly placed far outside all playable districts & roadways
   // =========================================================================
   const chunkHorizon = new T.Group();
-  root.add(chunkHorizon);
+  chunkHorizon.name = "hcmc-skyline-horizon";
+  if (options.horizon !== false) root.add(chunkHorizon);
   plane(chunkHorizon, [35, -0.08, -140], [880, 880], material(0x282d30, 0.96), 0, -Math.PI / 2);
 
   const skylineRing: [number, number, number, number, number][] = [
@@ -1385,7 +1399,7 @@ export function buildSaigonDistricts(
     box(chunkHorizon, [x, h + 1.4, z], [w * 0.45, 2.8, d * 0.45], louverDark, false);
   });
 
-  streamer.register({
+  if (options.horizon !== false) streamer.register({
     id: "hcmc-skyline-horizon",
     name: "Đường Chân Trời TP.HCM",
     district: "TP. Hồ Chí Minh",
@@ -2403,17 +2417,10 @@ export function buildSaigonDistricts(
       if (x >= -54 && x <= 106 && z >= -400 && z <= -316.4) return true;
       return false;
     },
+    // The footprint lives in `openWorldBounds.json` so the audit script, the bounds tests and the
+    // game all read the same rectangles. Edit the data, not this function.
     isWithinOpenWorld(x: number, z: number) {
-      // Widen just the market block; leave the upstream neighbourhood boundaries elsewhere.
-      if (x >= -19.5 && x <= 7.0 && z >= -316 && z <= 48) return true;
-      if (x >= -25.0 && x < -19.5 && z >= -152 && z <= -104) return true;
-      if (x >= 4.5 && x <= 31.8 && z >= -19.2 && z <= -6.6) return true;
-      if (x >= 0 && x <= 132 && (Math.abs(z + 76) <= 10.6 || Math.abs(z + 147) <= 10.6)) return true;
-      if (x >= 46 && x <= 66 && z >= -236 && z <= -65.6) return true;
-      if (x >= 66 && x <= 122 && z >= -213 && z <= -157) return true;
-      if (x >= -18 && x <= 96 && z >= -316.4 && z <= -295.6) return true;
-      if (x >= -54 && x <= 106 && z >= -400 && z <= -316.4) return true;
-      return false;
+      return isWithinOpenWorldData(x, z);
     },
     setEnvironment(
       nightFactor: number,

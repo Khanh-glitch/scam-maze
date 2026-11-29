@@ -39,6 +39,11 @@ export class IntersectionManager {
     }
   }
 
+  /** Create the reservation bucket for an intersection added after the traffic manager was built. */
+  registerIntersection(intersectionId: string): void {
+    if (!this.active.has(intersectionId)) this.active.set(intersectionId, new Map());
+  }
+
   /** Register that a vehicle has physically entered a turn arc inside an intersection. */
   enterTurn(vehicleId: string, turn: TurnArc, simTime: number) {
     const box = this.active.get(turn.intersectionId);
@@ -76,7 +81,10 @@ export class IntersectionManager {
   ): EntryDecision {
     const inter = this.graph.intersections.get(turn.intersectionId);
     if (!inter || !inter.signalized) {
-      // Unsignalized junction / curve: still check conflicts for safety
+      // Unsignalized junction / curve: still yield to a marked crosswalk and reserve conflicts.
+      if (distToStop < 9.0 && this.hasPedestrianOnCrosswalk(turn, pedestrians)) {
+        return { allowed: false, committed: false, speedCap: 0, reason: "pedestrian" };
+      }
       const hasConflict = this.hasActiveConflict(v.id, turn);
       if (hasConflict && v.waitTime < 4.0) {
         return { allowed: false, committed: false, speedCap: 0, reason: "conflict" };

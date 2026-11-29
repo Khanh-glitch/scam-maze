@@ -64,6 +64,14 @@ export class TrafficSignalController {
     this.update(0);
   }
 
+  /** Add a signal phase after the engine graph is extended with a procedural city intersection. */
+  registerIntersection(intersection: IntersectionSpec): boolean {
+    if (this.specs.has(intersection.id)) return false;
+    this.specs.set(intersection.id, intersection);
+    this.update(this.currentTime);
+    return true;
+  }
+
   /** Register a 3D traffic light head (and optional 2-digit Vietnamese LED countdown panel). */
   bindVisual(binding: SignalVisualBinding) {
     this.bindings.push(binding);

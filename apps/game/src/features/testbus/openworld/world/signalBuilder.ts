@@ -11,6 +11,8 @@ import type { WorldStreamer } from "./WorldStreamer";
 export interface BuildIntersectionSignalsOptions {
   graph?: SaigonRoadGraph;
   trafficMgr?: SaigonTrafficManager;
+  /** Optional whitelist for late-mounted procedural-city signals; omit to build all engine signals. */
+  intersectionIds?: readonly string[];
   streamer: WorldStreamer;
   solids: Solid[];
   curbHeight?: number;
@@ -71,7 +73,8 @@ export function buildIntersectionSignals(opts: BuildIntersectionSignalsOptions):
   const { trafficMgr, streamer, solids, parent } = opts;
   const graph = opts.graph ?? trafficMgr?.graph ?? new SaigonRoadGraph();
   const curbHeight = opts.curbHeight ?? CURB_HEIGHT;
-  const approaches = deriveSignalApproaches(graph);
+  const allowedIntersections = opts.intersectionIds ? new Set(opts.intersectionIds) : null;
+  const approaches = deriveSignalApproaches(graph).filter((a) => !allowedIntersections || allowedIntersections.has(a.intersectionId));
   const groups = new Map<string, T.Group>();
   const poles: { x: number; z: number }[] = [];
   const staticLamps: LampSet[] = [];
