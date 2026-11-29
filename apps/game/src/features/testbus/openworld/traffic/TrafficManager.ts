@@ -20,6 +20,7 @@ import type {
   PedestrianObstacle,
   PlayerCollisionResult,
   RoadEdge,
+  StaticTrafficObstacle,
   TurnArc,
   VehicleAgent,
   VehicleCategory,
@@ -290,6 +291,19 @@ export class SaigonTrafficManager {
     this.signals.bindVisual(binding);
   }
 
+  /** Register signal timing where needed and conflict-reservation state for every procedural junction. */
+  registerCityIntersections(intersectionIds: Iterable<string>): number {
+    this.pedestrians.refreshCrosswalks();
+    let registered = 0;
+    for (const id of intersectionIds) {
+      const intersection = this.graph.intersections.get(id);
+      if (!intersection) continue;
+      if (intersection.signalized && this.signals.registerIntersection(intersection)) registered += 1;
+      this.intersections.registerIntersection(id);
+    }
+    return registered;
+  }
+
   /** Register a simulated AI vehicle (motorbike, sedan, SUV, van, or truck) on the Saigon road graph. */
   spawnVehicle(spec: SpawnVehicleSpec): VehicleAgent {
     const edge = this.graph.edges.get(spec.edgeId);
@@ -369,6 +383,11 @@ export class SaigonTrafficManager {
     v.rig = rig;
     rig.root.position.set(v.x, 0, v.z);
     rig.root.rotation.y = v.yaw;
+  }
+
+  /** Register city-owned static geometry with the shared vehicle hazard forecast. */
+  setStaticObstacles(obstacles: readonly StaticTrafficObstacle[]): void {
+    this.collisions.setStaticObstacles(obstacles);
   }
 
   /**

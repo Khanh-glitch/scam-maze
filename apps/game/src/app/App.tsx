@@ -32,6 +32,13 @@ const MientayPage = lazy(() => import("../features/mientay").then((module) => ({
 // The new-game prologue (neighborhood, then the apartment) is also its own chunk.
 const ProloguePage = lazy(() => import("../features/prologue").then((module) => ({ default: module.ProloguePage })));
 const KhuphoPage = lazy(() => import("../features/khupho").then((module) => ({ default: module.KhuphoPage })));
+// Bản đồ Sài Gòn sinh tự động (`cityGen`) — chunk riêng, chỉ tải khi mở /saigon.
+const CityPage = lazy(() => import("../features/citymap/CityPage").then((module) => ({ default: module.CityPage })));
+// `/saigon` chạy trên **chính** `OpenWorldEngine` của `/testbus` (xem `SaigonEnginePage`); bản
+// `CityPage` cũ vẫn giữ để đối chiếu/render offline và dùng khi `?engine=0`.
+const SaigonEnginePage = lazy(() =>
+  import("../features/citymap/SaigonEnginePage").then((module) => ({ default: module.SaigonEnginePage })),
+);
 const TestBusPage = lazy(() => import("../features/testbus").then((module) => ({ default: module.TestBusPage })));
 const RoomV2Page = lazy(() => import("../features/roomv2").then((module) => ({ default: module.RoomV2Page })));
 // The rebuilt Chapter 1 page (saved games and ?skip-prologue) is the room plus the chapter layer.
@@ -64,7 +71,7 @@ function readSavedContinueAvailability(): ContinueAvailability {
 function translateRoomText(key: string, options?: Record<string, unknown>): string {
   return (i18n.t as unknown as (k: string, o?: object) => string)(key, { ...options, ns: "worlds" });
 }
-type AppRoute = "menu" | "testmove" | "ueh" | "hue" | "mientay" | "khupho" | "roomv2" | "testbus";
+type AppRoute = "menu" | "testmove" | "ueh" | "hue" | "mientay" | "khupho" | "roomv2" | "testbus" | "saigon";
 
 function getAppRoute(): AppRoute {
   if (typeof window === "undefined") return "menu";
@@ -77,6 +84,8 @@ function getAppRoute(): AppRoute {
   if (path.startsWith("/khupho") || hash.includes("khupho")) return "khupho";
   if (path.startsWith("/roomv2") || hash.includes("roomv2")) return "roomv2";
   if (path.startsWith("/testbus") || hash.includes("testbus")) return "testbus";
+  // Bản đồ Sài Gòn SINH TỰ ĐỘNG (`cityGen`) — khác hoàn toàn world dựng tay ở `/testbus`.
+  if (path.startsWith("/saigon") || hash.includes("saigon")) return "saigon";
   return "menu";
 }
 
@@ -125,7 +134,9 @@ export const App: React.FC = () => {
                     ? "/roomv2"
                     : newRoute === "testbus"
                       ? "/testbus"
-                      : "/";
+                      : newRoute === "saigon"
+                        ? "/saigon"
+                        : "/";
     window.history.pushState(null, "", targetPath);
     setRoute(newRoute);
   };
@@ -593,6 +604,19 @@ export const App: React.FC = () => {
     );
   }
 
+  // Route: /saigon -> the procedurally generated Sài Gòn (cityGen): 4.300 buildings, real massing
+  if (route === "saigon") {
+    return (
+      <Suspense fallback={<div className="h-screen w-screen bg-[#10141c]" aria-busy="true" />}>
+        {new URLSearchParams(window.location.search).get("engine") === "0" ? (
+          <CityPage onBackToMenu={() => navigateTo("menu")} />
+        ) : (
+          <SaigonEnginePage onBackToMenu={() => navigateTo("menu")} />
+        )}
+      </Suspense>
+    );
+  }
+
   // Route: /testbus -> Prototype Saigon bus stop and Route 06 ride with the game's own characters
   if (route === "testbus") {
     return (
@@ -622,6 +646,7 @@ export const App: React.FC = () => {
           onStartNewGame={handleStartNewGame}
           onContinue={handleContinue}
           continueAvailability={continueAvailability}
+          onOpenSaigon={() => navigateTo("saigon")}
         />
       )}
 

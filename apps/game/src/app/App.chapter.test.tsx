@@ -76,6 +76,12 @@ vi.mock("../features/chapter1/room/roomPreloader", async (importOriginal) => {
 });vi.mock("../game/core/GameCanvas", () => ({ GameCanvas: () => <div data-testid="menu-canvas" /> }));
 vi.mock("../features/loading/MenuStartupLoading", () => ({ MenuStartupLoading: () => null }));
 vi.mock("../features/testmove", () => ({ TestMovePage: () => null }));
+vi.mock("../features/citymap/CityPage", () => ({
+  CityPage: () => <div data-testid="saigon-legacy-page" />,
+}));
+vi.mock("../features/citymap/SaigonEnginePage", () => ({
+  SaigonEnginePage: () => <div data-testid="saigon-engine-page" />,
+}));
 vi.mock("../features/ueh", () => ({ UEHPage: () => null }));
 vi.mock("../features/hue", () => ({ HuePage: () => null }));
 vi.mock("../features/prologue", () => ({
@@ -210,6 +216,20 @@ describe("App chapter routing", () => {
     expect(await screen.findByTestId("chapter-layer-stub")).toBeTruthy();
     expect(screen.queryByTestId("prologue-page")).toBeNull();
     expect(harness.layerProps?.session.origin).toBe("saved-game");
+  });
+
+  it("serves /saigon on the integrated engine by default", async () => {
+    window.history.replaceState(null, "", "/saigon");
+    render(<App />);
+
+    expect(await screen.findByTestId("saigon-engine-page")).toBeTruthy();
+  });
+
+  it("keeps the standalone city viewer behind ?engine=0", async () => {
+    window.history.replaceState(null, "", "/saigon?engine=0");
+    render(<App />);
+
+    expect(await screen.findByTestId("saigon-legacy-page")).toBeTruthy();
   });
 
   it("shows the incompatible reason and disables Continue for a version 2 save", () => {
