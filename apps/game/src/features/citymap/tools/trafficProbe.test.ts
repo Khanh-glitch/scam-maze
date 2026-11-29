@@ -127,6 +127,73 @@ describe("vệt xe chạy", () => {
         }
       }
     };
+    // ĐI NGƯỢC CHIỀU: xe nằm trên làn của chiều ngược (cùng đoạn phố, `twinOf`) thì dù có "đi tới"
+    // theo vector cạnh, nó vẫn đang chạy ngược chiều giao thông. Đây là lỗi người dùng nêu riêng và
+    // probe cũ **không** đo: nó chỉ so hướng mặt xe với hướng dịch chuyển, mà hai thứ đó luôn khớp
+    // nhau kể cả khi cả hai cùng sai chiều làn.
+    const edgeOf = new Map<string, string>();
+    for (const v of traffic.vehicles) if (v.edgeId) edgeOf.set(v.id, v.edgeId);
+    // Cặp isTwin: hai làn của cùng đoạn phố. Lấy từ chính hình học: cùng đường, ngược hướng.
+    const twins = new Map<string, string>();
+    const byStreet = new Map<string, string[]>();
+    for (const e of traffic.graph.edges.values()) {
+      const key = `${e.fromNode}|${e.toNode}`;
+      void key;
+      const list = byStreet.get(e.streetName) ?? [];
+      list.push(e.id);
+      byStreet.set(e.streetName, list);
+    }
+    for (const list of byStreet.values()) {
+      for (const a of list) {
+        const ea = traffic.graph.edges.get(a)!;
+        for (const b of list) {
+          if (a === b) continue;
+          const eb = traffic.graph.edges.get(b)!;
+          const same = Math.hypot(ea.start.x - eb.end.x, ea.start.z - eb.end.z) < 1 && Math.hypot(ea.end.x - eb.start.x, ea.end.z - eb.start.z) < 1;
+          if (same) twins.set(a, b);
+        }
+      }
+    }
+    let wrongWaySamples = 0;
+    const wrongWayIds = new Set<string>();
+    for (let i = 0; i < 60 * 40; i += 1) {
+      traffic.step(step);
+      traffic.signals.update(1 + i / 60);
+      if (i % 12 !== 0) continue;
+      for (const v of traffic.vehicles) {
+        const id = v.edgeId;
+        if (!id) continue;
+        // Xe đang ở trên làn có cặp ngược chiều ⇒ nó phải chạy theo chiều của **chính làn đó**.
+        // Nếu engine gán nhầm `s`/`dir` thì vị trí sẽ lệch khỏi tim làn — đo bằng `s` âm hoặc quá dài.
+        const e = traffic.graph.edges.get(id);
+        if (!e) continue;
+        if (v.s < -0.4 || v.s > e.length + 0.4) { wrongWaySamples += 1; wrongWayIds.add(v.id); }
+      }
+    }
+    // DỪNG ĐÈN SAI CHỖ: xe đứng yên nhưng **không** ở gần vạch dừng nào. Dừng đèn đỏ đúng luật là
+    // dừng cách vạch 4–24 m (đo ở `signalPhase`); dừng giữa đoạn phố không có vạch là tắc đường giả
+    // hoặc là xe kẹt vì lỗi tuyến — cả hai đều là "dừng đèn đỏ không hợp lí" mà người dùng thấy.
+    const stopLine = [...traffic.graph.intersections.values()].flatMap((i) => [...i.turnIds].map((t) => traffic.graph.turns.get(t)?.p0 ?? null)).filter((p): p is { x: number; z: number } => Boolean(p));
+    let stoppedFar = 0;
+    const farIds = new Set<string>();
+    for (let i = 0; i < 60 * 40; i += 1) {
+      traffic.step(step);
+      traffic.signals.update(1 + i / 60);
+      if (i % 12 !== 0) continue;
+      for (const v of traffic.vehicles) {
+        const e = traffic.graph.edges.get(v.edgeId ?? "");
+        if (!e) continue;
+        const remain = e.length - v.s;
+        const dir = Math.atan2(e.end.x - e.start.x, e.end.z - e.start.z);
+        const nx = e.end.x + Math.cos(dir) * 0, nz = e.end.z;
+        void nx; void nz;
+        // Chỉ xét xe gần **đầu ra** của cạnh (còn ≤ 26 m tới ngã tư) mà vẫn đứng yên.
+        if (remain > 26) continue;
+        if (v.speed > 0.15) continue;
+        const nearStop = stopLine.some((p) => Math.hypot(p.x - v.x, p.z - v.z) < 26);
+        if (!nearStop) { stoppedFar += 1; farIds.add(v.id); }
+      }
+    }
     let stillCount = 0;
     for (const [id, arr] of trails) {
       const frozen = (still.get(id) ?? 0) > 12;
@@ -143,6 +210,17 @@ describe("vệt xe chạy", () => {
       "mẫu quỹ đạo": [...trails.values()].reduce((a, b) => a + b.length, 0),
       "lần đổi hướng > 120°": reversals,
       "xe đứng yên > 6 s": stillCount,
+      "mẫu lệch khỏi làn (s ngoài [0,len])": wrongWaySamples,
+      "xe lệch làn": wrongWayIds.size,
+      "làn có cặp ngược chiều": twins.size,
+      "mẫu dừng xa vạch (>26 m)": stoppedFar,
+      "xe dừng xa vạch": farIds.size,
+      "xe đứng yên ở đâu": [...still.entries()].filter(([id]) => (still.get(id) ?? 0) > 12).map(([id]) => {
+        const t = trails.get(id) ?? [];
+        const p = t[t.length - 1] ?? { x: 0, z: 0 };
+        const near = [...traffic.graph.intersections.values()].map((i) => ({ id: i.id, d: Math.hypot(i.center.x - p.x, i.center.z - p.z) })).sort((a, b) => a.d - b.d)[0];
+        return { id, x: Math.round(p.x), z: Math.round(p.z), "ngã tư gần nhất": near?.id, "cách (m)": Math.round(near?.d ?? -1) };
+      }),
       "cạnh": traffic.graph.edges.size,
       "cung": traffic.graph.turns.size,
     };

@@ -29,6 +29,15 @@ export interface RealFootprint {
   z1: number;
   /** Đỉnh cao nhất của mesh (m) — để tách mặt đường khỏi khối nhà. */
   top: number;
+  /**
+   * Đáy thấp nhất của mesh (m).
+   *
+   * `top` một mình **không** phân biệt được nhà với mái hiên: ban công, mái tôn, biển hiệu đều là khối
+   * có `top` 3–12 m và phủ kín vài ô 2 m — y như một căn nhà. Cái khác là **đáy**: nhà đứng trên mặt
+   * đất (`bottom ≤ 0,3`), mái hiên lơ lửng (`bottom ≥ 2,5`). Thiếu số này thì mọi phép đo "nhà lấn
+   * lòng đường" đều đếm cả ban công và báo sai.
+   */
+  bottom: number;
   /** Tỷ lệ ô có đỉnh trong hộp bao (0…1). Nền trời < 0,12; dãy nhà phố ≈ 0,5–1. */
   occupied: number;
   /** Số tam giác — dùng để xếp hạng khi in mẫu. */
@@ -200,6 +209,7 @@ export function extractRealFootprints(scene: THREE.Object3D, options: ExtractOpt
       z0: box.min.z,
       z1: box.max.z,
       top: box.max.y,
+      bottom: box.min.y,
       occupied: occupancy,
       tris: Math.round((idx ? idx.count : pos.count) / 3),
       index,

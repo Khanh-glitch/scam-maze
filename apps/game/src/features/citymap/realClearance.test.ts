@@ -47,6 +47,28 @@ describe("thành phố thủ tục vs hình học dựng tay", () => {
     expect(hits.map((h) => `${h.id} đè ${Math.round(h.hits[0].cells[0])},${Math.round(h.hits[0].cells[1])}`)).toEqual([]);
   });
 
+  it("không khối dựng tay nào ĐỨNG GIỮA lòng đại lộ Lý Thái Tổ", () => {
+    // Lỗi người dùng thấy bằng mắt: "nhà xây lấn đường / trên đường" ở khu Lý Thái Tổ. Đo đúng cái
+    // mắt thấy: hai dải nhựa của LTT là x −20…−13 và x 0…7, khoảng giữa (x −13…0) **phải trống** —
+    // nó là lòng đường hai chiều. Khối dựng tay nào có ô 2 m rơi vào đó là nhà đứng trên nhựa.
+    //
+    // Đo theo **ô phủ thật**, không theo hộp bao: một mesh của `saigonDistricts` gộp cả hai dãy nhà
+    // hai bên đường, hộp bao của nó trùm qua lòng đường dù không có tam giác nào ở giữa. Và chỉ tính
+    // khối **đứng trên mặt đất** (`bottom ≤ 0,35`): ban công, mái tôn, biển hiệu nhô ra trên hè là
+    // đúng kiểu Sài Gòn, không phải lỗi.
+    const all = extractRealFootprints(scene, { cellM: 2, minTop: -3, minThicknessM: 0.02 });
+    const mid: Array<[number, number]> = [];
+    for (const f of all) {
+      if (f.top <= 2.5 || f.bottom > 0.35) continue;
+      for (let i = 0; i < f.cells.length; i += 2) {
+        const cx = f.cells[i];
+        const cz = f.cells[i + 1];
+        if (cx > -13 && cx < 0 && cz > -196 && cz < 100) mid.push([cx, cz]);
+      }
+    }
+    expect(mid.slice(0, 8)).toEqual([]);
+  });
+
   it("không nhà thủ tục nào nằm trong vùng đi được của map thật", () => {
     const city = generateCity(undefined, { realWorld: true });
     const inside = city.buildings.filter((b) => !b.walkable && inRealWorld((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2));

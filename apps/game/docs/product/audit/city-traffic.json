@@ -3,6 +3,48 @@
   "mẫu quỹ đạo": 7200,
   "lần đổi hướng > 120°": 0,
   "xe đứng yên > 6 s": 5,
+  "mẫu lệch khỏi làn (s ngoài [0,len])": 0,
+  "xe lệch làn": 0,
+  "làn có cặp ngược chiều": 116,
+  "mẫu dừng xa vạch (>26 m)": 0,
+  "xe dừng xa vạch": 0,
+  "xe đứng yên ở đâu": [
+    {
+      "id": "P_5",
+      "x": -83,
+      "z": 108,
+      "ngã tư gần nhất": "CTYJ_4_9",
+      "cách (m)": 17
+    },
+    {
+      "id": "P_15",
+      "x": -253,
+      "z": -36,
+      "ngã tư gần nhất": "CTYJ_11_20",
+      "cách (m)": 10
+    },
+    {
+      "id": "P_24",
+      "x": -267,
+      "z": -43,
+      "ngã tư gần nhất": "CTYJ_11_20",
+      "cách (m)": 9
+    },
+    {
+      "id": "P_25",
+      "x": -265,
+      "z": -43,
+      "ngã tư gần nhất": "CTYJ_11_20",
+      "cách (m)": 10
+    },
+    {
+      "id": "P_28",
+      "x": -261,
+      "z": -33,
+      "ngã tư gần nhất": "CTYJ_11_20",
+      "cách (m)": 2
+    }
+  ],
   "cạnh": 138,
   "cung": 285
 }
