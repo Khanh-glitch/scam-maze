@@ -22,8 +22,11 @@ import { WorldStreamer } from '../testbus/openworld/world/WorldStreamer';
 import { buildSaigonDistricts, type SaigonDistricts } from '../testbus/openworld/world/saigonDistricts';
 import { buildBoardingHouse, type BoardingHouse } from '../testbus/openworld/world/boardingHouse';
 import { buildStreet } from '../testbus/openworld/simulation/street';
+import { CURB_HEIGHT } from '../testbus/openworld/simulation/boarding';
 import { SaigonTrafficManager } from '../testbus/openworld/traffic';
-import { extendTrafficGraph, spawnCityVehicles, type CityTrafficExtension } from './cityTraffic';
+import { buildIntersectionSignals } from '../testbus/openworld/world/signalBuilder';
+import { addCityCrosswalkVisuals, extendTrafficGraph, spawnCityVehicles, type CityTrafficExtension } from './cityTraffic';
+import { addCityPedestrianPopulation, type CityPedestrianPopulation } from './cityPedestrians';
 import type { City } from './cityGen';
 
 type StreetWorld = ReturnType<typeof buildStreet>;
@@ -45,6 +48,10 @@ export interface RealWorldHandle {
     chunks: number;
     /** Tuyến phố thủ tục đã góp vào đồ thị giao thông của map chuẩn. */
     cityCorridors: number;
+    /** Ngã tư phố thủ tục có đèn QCVN 41:2024. */
+    citySignalizedIntersections: number;
+    cityCrosswalks: number;
+    cityPedestrians: number;
     /** Xe thành phố đặt lên đồ thị đó. */
     cityVehicles: number;
   };
@@ -177,11 +184,45 @@ export async function buildRealWorld(opts: RealWorldOptions = {}): Promise<RealW
 
   // GIAO THÔNG LAN RA PHỐ THỦ TỤC: góp tuyến của thành phố vào **chính** đồ thị của bộ mô phỏng
   // map chuẩn, rồi đặt xe của map chuẩn lên đó. Không có bộ mô phỏng thứ hai nào ở đây.
-  let extension: CityTrafficExtension = { corridors: 0, edgeIds: [] };
+  let extension: CityTrafficExtension = {
+    corridors: 0,
+    corridorStreetIds: [],
+    edgeIds: [],
+    intersectionIds: [],
+    signalizedIntersectionIds: [],
+    crosswalkIds: [],
+    bus06Connector: null,
+  };
+  let citySignalizedIntersections = 0;
+  let cityCrosswalkGroup: THREE.Group | null = null;
+  let cityPopulation: CityPedestrianPopulation | null = null;
   if (opts.city) {
     try {
-      extension = extendTrafficGraph(traffic.graph, opts.city, { near: { x: 0, z: -60 }, maxCorridors: 10, radiusM: 520 });
-      console.info("[citymap] nối", extension.corridors, "tuyến phố thành phố vào đồ thị giao thông");
+      extension = extendTrafficGraph(traffic.graph, opts.city, { near: { x: 0, z: -60 } });
+      traffic.registerCityIntersections(extension.intersectionIds);
+      const citySignals = buildIntersectionSignals({
+        graph: traffic.graph,
+        trafficMgr: traffic,
+        intersectionIds: extension.signalizedIntersectionIds,
+        streamer,
+        solids: [],
+        curbHeight: CURB_HEIGHT,
+        parent: root,
+      });
+      citySignalizedIntersections = citySignals.groups.size;
+      cityCrosswalkGroup = addCityCrosswalkVisuals(root, traffic.graph, extension.crosswalkIds);
+      cityPopulation = addCityPedestrianPopulation(traffic, opts.city, extension, root, { software });
+      console.info(
+        "[citymap] nối",
+        extension.corridors,
+        "tuyến ·",
+        citySignalizedIntersections,
+        "ngã tư có đèn ·",
+        extension.crosswalkIds.length,
+        "vạch qua đường ·",
+        cityPopulation.count,
+        "NPC thành phố",
+      );
     } catch (err) {
       console.warn('[citymap] không nối được đường thành phố vào đồ thị giao thông', err);
     }
@@ -249,10 +290,12 @@ export async function buildRealWorld(opts: RealWorldOptions = {}): Promise<RealW
   let cityVehicles = 0;
   const cityTrafficOn = new URLSearchParams(window.location.search).get('citytraffic') !== '0';
   if (extension.edgeIds.length && cityTrafficOn) {
-    // 10 xe, không phải 16: đo trong sandbox thấy 16 model xe chi tiết làm khung hình chậm tới mức
-    // không chụp nổi ảnh, trong khi bộ mô phỏng chỉ tốn 0,1 ms/khung cho 16 xe — nút cổ chai là **vẽ**,
-    // không phải luật giao thông. Xe ở xa còn bị ẩn hẳn (xem vòng update).
-    void spawnCityVehicles(traffic, extension, root, { perEdge: 1, maxVehicles: 10 })
+    // Fleet-wide movement remains cheap in TrafficManager; detailed rigs use the shared distance LOD.
+    void spawnCityVehicles(traffic, extension, root, {
+      perEdge: 2,
+      maxVehicles: software ? 160 : 260,
+      isCancelled: () => disposed,
+    })
       .then((res) => {
         cityVehicles = res.spawned;
         (window as unknown as { __cityTrafficSpawn?: unknown }).__cityTrafficSpawn = {
@@ -269,6 +312,9 @@ export async function buildRealWorld(opts: RealWorldOptions = {}): Promise<RealW
     stats: {
       chunks: streamer.update(0, 0, 0, software).totalChunks,
       cityCorridors: extension.corridors,
+      citySignalizedIntersections,
+      cityCrosswalks: extension.crosswalkIds.length,
+      cityPedestrians: cityPopulation?.count ?? 0,
       get cityVehicles() {
         return cityVehicles;
       },
@@ -291,21 +337,13 @@ export async function buildRealWorld(opts: RealWorldOptions = {}): Promise<RealW
         playerYaw: 0,
         wetness: 0.12,
       });
+      cityPopulation?.update(dt, player.x, player.z);
       districts.update(dt, time, player.x, player.z);
       // `skipBlockCull = true`: camera thành phố bay ở 45 m, cắt ô theo "người chơi" 1,7 m sẽ làm cả
       // con phố biến mất khi nhìn từ trên cao.
       street.update(dt, player, time, true);
       house.update(time);
-      // Cắt theo khoảng cách: model xe chi tiết chỉ hiện trong 260 m quanh camera. Bộ mô phỏng vẫn
-      // chạy đủ luật cho mọi xe (0,1 ms/khung); đây thuần là cắt chi phí **vẽ**.
-      if (frames % 10 === 0) {
-        for (const v of traffic.vehicles) {
-          const rigRoot = v.rig?.root;
-          if (!rigRoot) continue;
-          const far = Math.hypot(v.x - player.x, v.z - player.z) > 260;
-          if (rigRoot.visible === far) rigRoot.visible = !far;
-        }
-      }
+      // Vehicle rigs use TrafficManager's shared 135 m LOD; citywide movement remains active farther away.
       // Số liệu giao thông cho kiểm toán: bao nhiêu xe đang chạy (không phải xe dựng im).
       if (frames % 20 === 0) {
         let moving = 0;
@@ -320,6 +358,15 @@ export async function buildRealWorld(opts: RealWorldOptions = {}): Promise<RealW
     },
     dispose() {
       disposed = true;
+      cityPopulation?.dispose();
+      cityCrosswalkGroup?.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        materials.forEach((material) => material.dispose());
+      });
+      cityCrosswalkGroup?.removeFromParent();
       try { districts.dispose(); } catch { /* map thật tự dọn phần của nó */ }
       try { street.dispose(); } catch { /* như trên */ }
       try { house.dispose(); } catch { /* như trên */ }

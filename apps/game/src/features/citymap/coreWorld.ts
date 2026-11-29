@@ -35,7 +35,7 @@ const silentAudio = {
 } as unknown as AudioSys;
 
 export interface CoreWorld {
-  /** Nhóm chứa toàn bộ khu phố; `position` là vị trí đặt trong thành phố. */
+  /** Nhóm đặt khu phố trong thành phố; hình học/physics con vẫn dùng hệ toạ độ cục bộ. */
   root: THREE.Group;
   houses: House[];
   phys: Physics;
@@ -77,10 +77,14 @@ const yieldFrame = () => new Promise<void>((resolve) => requestAnimationFrame(()
  * trong `features/khupho`: phố chạy theo trục x từ −70 tới 70.
  */
 export async function buildCoreWorld(x: number, z: number, opts: CoreWorldOptions = {}): Promise<CoreWorld> {
+  const placement = new THREE.Group();
+  placement.name = 'core-neighborhood';
   const root = new THREE.Group();
-  root.name = 'core-neighborhood';
-  // Dựng ở gốc toạ độ rồi mới dời đi: `buildShadowProxies` nướng ma trận thế giới vào hình học,
-  // nên nếu dời trước thì mọi proxy bị cộng đôi vị trí (lần đầu đã thấy: hộp xám lệch 260 m).
+  root.name = 'core-neighborhood-local';
+  placement.add(root);
+  // Giữ placement ở gốc trong lúc dựng: `buildShadowProxies` nướng ma trận thế giới vào hình học,
+  // nên dời wrapper trước bước đó sẽ cộng đôi vị trí. Sau khi proxy hoàn tất, chỉ wrapper được dời;
+  // physics, NPC và props vẫn dùng toạ độ cục bộ của `root`.
 
 
   const ctx: Ctx = {
@@ -126,14 +130,19 @@ export async function buildCoreWorld(x: number, z: number, opts: CoreWorldOption
     skyline: false,
   });
   ctx.houses = houses;
-  opts.onWorldReady?.(root);
-  opts.onStep?.('world', 1);
 
   // Gộp hình khối tĩnh như màn gốc: cùng số hình, ít lệnh vẽ hơn nhiều.
   for (const g of PERSON_GROUPS) mergeRigidParts(g);
   buildShadowProxies(root);
   mergeHouseShells(houses, root);
   mergeDevices(houses);
+
+  // Proxy đã bake ở hệ local; giờ đặt wrapper rồi mới để scene nhận root. Callback vẫn chạy trước
+  // NPC/GLB/props bất đồng bộ, nhưng không còn lộ cả khu phố ở (0, 0) trong lúc chờ.
+  placement.position.set(x, 0, z);
+  placement.updateMatrixWorld(true);
+  opts.onWorldReady?.(placement);
+  opts.onStep?.('world', 1);
 
   opts.onStep?.('life', 0.2);
   await yieldFrame();
@@ -157,8 +166,7 @@ export async function buildCoreWorld(x: number, z: number, opts: CoreWorldOption
   }
   opts.onStep?.('props', 1);
 
-  root.position.set(x, 0, z);
-  root.updateMatrixWorld(true);
+  placement.updateMatrixWorld(true);
   setWet(0);
   setNightEmit(0.15);
 
@@ -168,7 +176,7 @@ export async function buildCoreWorld(x: number, z: number, opts: CoreWorldOption
   };
 
   return {
-    root,
+    root: placement,
     houses,
     phys: ctx.phys,
     life,
@@ -180,12 +188,13 @@ export async function buildCoreWorld(x: number, z: number, opts: CoreWorldOption
     },
     update: tick,
     dispose() {
-      root.traverse((o) => {
+      placement.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (mesh.isMesh) mesh.geometry?.dispose();
       });
-      root.removeFromParent();
+      placement.removeFromParent();
       root.clear();
+      placement.clear();
     },
   };
 }

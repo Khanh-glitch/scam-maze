@@ -248,6 +248,10 @@ export class OpenWorldEngine {
   public renderer: T.WebGLRenderer;
   public scene: T.Scene;
   private exteriorGroup = new T.Group();
+  /** Parent for all outdoor-only content; the engine hides it while Room 6.07 is sealed. */
+  public get outdoorRoot(): T.Group {
+    return this.exteriorGroup;
+  }
   private streetGroup = new T.Group();
   private busCastGroup = new T.Group();
   private roomLightsGroup = new T.Group();

@@ -154,16 +154,22 @@ const CHUNK = 24;
 export function placeStreetFurniture(root: THREE.Object3D): number {
   const groups = new Map<string, { kind: PropKind; matrices: THREE.Matrix4[] }>();
   const pos = new THREE.Vector3();
+  // Queue transforms are expressed relative to the neighborhood root. Groups expose world matrices,
+  // so convert them back before storing instance matrices under a root that may have a city offset.
+  root.updateWorldMatrix(true, false);
+  const rootInverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
   for (const { group, items } of pending) {
-    group?.updateMatrixWorld(true);
+    group?.updateWorldMatrix(true, false);
     for (const it of items) {
       if (!prepared.has(it.kind)) continue;
-      const world = group ? group.matrixWorld.clone().multiply(it.matrix) : it.matrix;
-      pos.setFromMatrixPosition(world);
+      const local = group
+        ? rootInverse.clone().multiply(group.matrixWorld).multiply(it.matrix)
+        : it.matrix;
+      pos.setFromMatrixPosition(local);
       const key = `${it.kind}|${Math.floor(pos.x / CHUNK)}|${Math.floor(pos.z / CHUNK)}`;
       let g = groups.get(key);
       if (!g) { g = { kind: it.kind, matrices: [] }; groups.set(key, g); }
-      g.matrices.push(world);
+      g.matrices.push(local);
     }
   }
   pending.length = 0;

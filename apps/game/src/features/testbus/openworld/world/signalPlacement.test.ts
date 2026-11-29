@@ -191,6 +191,23 @@ describe("binding", () => {
     const want = approaches.map((a) => `${graph.edges.get(a.edgeId)!.toNode}/${graph.edges.get(a.edgeId)!.axis}`).sort();
     expect(got).toEqual(want);
   });
+
+  it("can mount only selected late-added city intersections without duplicating engine signals", () => {
+    const stub = makeStub();
+    const parent = new T.Group();
+    const built = buildIntersectionSignals({
+      graph,
+      trafficMgr: stub as never,
+      intersectionIds: ["J_HT_DBP"],
+      streamer: new WorldStreamer(),
+      solids: [],
+      parent,
+    });
+    expect(built.groups.size).toBe(1);
+    expect(built.groups.has("J_HT_DBP")).toBe(true);
+    expect(built.approaches).toHaveLength(4);
+    expect(stub.calls).toHaveLength(4);
+  });
 });
 
 describe("streaming", () => {

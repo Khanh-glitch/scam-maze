@@ -40,4 +40,21 @@ describe("core world scene attachment", () => {
     expect(dispose).toHaveBeenCalledOnce();
     expect(() => attachment.update(1 / 60, 1)).not.toThrow();
   });
+
+  it("can mount the neighborhood beneath a visibility-controlled outdoor group", () => {
+    const scene = new THREE.Scene();
+    const outdoor = new THREE.Group();
+    scene.add(outdoor);
+    const attachment = createCoreWorldAttachment(outdoor);
+    const root = new THREE.Group();
+
+    attachment.attachRoot(root);
+    expect(root.parent).toBe(outdoor);
+    outdoor.visible = false;
+    expect(root.visible).toBe(true);
+    expect(outdoor.visible).toBe(false);
+
+    attachment.dispose();
+    expect(root.parent).toBeNull();
+  });
 });

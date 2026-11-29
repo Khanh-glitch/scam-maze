@@ -211,6 +211,21 @@ export class SaigonRoadGraph {
     this.addIntersection(spec);
   }
 
+  /** Add a procedural-city zebra crossing to the same signal and vehicle-yield graph. */
+  addCityCrosswalk(spec: Omit<CrosswalkSpec, "length">): void {
+    if (this.crosswalks.has(spec.id)) return;
+    this.addCrosswalk(spec);
+    const crosswalk = this.crosswalks.get(spec.id);
+    if (!crosswalk) return;
+    const intersection = this.intersections.get(spec.intersectionId);
+    for (const turnId of intersection?.turnIds ?? []) {
+      const turn = this.turns.get(turnId);
+      if (turn && turnCrossesCrosswalk(turn, crosswalk) && !turn.crosswalks.includes(crosswalk.id)) {
+        turn.crosswalks.push(crosswalk.id);
+      }
+    }
+  }
+
   /** Nối hai đầu tuyến bằng một cung (đường của thành phố chỉ cần `uturn` ở hai đầu cụt). */
   addCityTurn(
     intersectionId: string,
@@ -221,6 +236,20 @@ export class SaigonRoadGraph {
   ): void {
     if (this.turns.has(`${fromEdgeId}__${toEdgeId}`)) return;
     this.addTurn(intersectionId, fromEdgeId, toEdgeId, kind, opts);
+
+    // City roads are attached after buildNetwork() has precomputed its original conflict matrices.
+    // Add the new arc to both sides of that same matrix so IntersectionManager keeps enforcing SAT
+    // turn reservations at procedural four-way junctions too.
+    const inter = this.intersections.get(intersectionId);
+    const added = this.turns.get(`${fromEdgeId}__${toEdgeId}`);
+    if (!inter || !added) return;
+    for (const id of inter.turnIds) {
+      if (id === added.id) continue;
+      const other = this.turns.get(id);
+      if (!other || !turnsConflict(added, other)) continue;
+      added.conflicts.add(other.id);
+      other.conflicts.add(added.id);
+    }
   }
 
   private addEdge(spec: CityEdgeSpec) {

@@ -37,6 +37,7 @@ describe("thành phố không dựng vào vùng của map chuẩn", () => {
       ["boxes", mesh.boxes],
       ["flat", mesh.flat],
       ["kerbs", mesh.kerbs],
+      ["medians", mesh.medians],
       ["prisms", mesh.prisms],
       ["gables", mesh.gables],
       ["trunks", mesh.trunks],

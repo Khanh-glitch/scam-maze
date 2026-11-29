@@ -15,7 +15,29 @@ import {
   REAL_WORLD_TOWERS,
   inRealWorld,
 } from "./realWorldFootprint";
-import type { City, CityBuilding } from "./cityGen";
+import type { City, CityBuilding, CityRect, CityStreet } from "./cityGen";
+import {
+  CITY_AVENUE_MEDIAN_WIDTH_M,
+  CITY_AVENUE_WIDTH,
+  CITY_MEDIAN_END_CLEARANCE_M,
+  CITY_MEDIAN_MIN_SPAN_M,
+  CITY_MEDIAN_REAL_WORLD_END_CLEARANCE_M,
+} from "./roadSpec";
+
+const STREET_RENDER_PRIORITY: Record<CityStreet["klass"], number> = {
+  alley: 0,
+  street: 1,
+  avenue: 2,
+  bridge: 3,
+};
+
+/** Keep one deterministic through-road at a junction; the other asphalt stops at its edge. */
+const keepsAsphaltThroughJunction = (a: CityStreet, b: CityStreet): boolean => {
+  const classDifference = STREET_RENDER_PRIORITY[a.klass] - STREET_RENDER_PRIORITY[b.klass];
+  if (classDifference !== 0) return classDifference > 0;
+  if (Math.abs(a.widthM - b.widthM) > 1e-6) return a.widthM > b.widthM;
+  return a.id.localeCompare(b.id) < 0;
+};
 
 /** Một khối đặc: hộp (hoặc lăng trụ vát góc / lăng trụ tam giác tuỳ danh sách chứa nó). */
 export interface Part {
@@ -42,6 +64,10 @@ export interface CityMesh {
   flat: Part[];
   /** Bó vỉa: dải đá granite giữa lòng đường và hè — thứ làm mép phố có cạnh như phố thật. */
   kerbs: Part[];
+  /** Raised grass/concrete islands on long avenues; width is reserved inside the road specification. */
+  medians: Part[];
+  /** XZ collision AABBs for the raised median islands, returned to the playable engine. */
+  medianSolids: Array<{ x0: number; x1: number; z0: number; z1: number }>;
   /** Lăng trụ tám cạnh (bán kính 1, cao 1, đáy ở y=0): thân tháp vát góc. */
   prisms: Part[];
   /** Lăng trụ tam giác, sống nóc dọc trục x (rộng 1, sâu 1, cao 1): mái ngói. */
@@ -55,14 +81,21 @@ export interface CityMesh {
   drums: Part[];
   /** Cột đèn đường — hình trụ mảnh, dùng chung một lưới instanced. */
   poles: Part[];
+  /** XZ collision bounds matching each rendered street-lamp pole. */
+  poleSolids: Array<{ x0: number; x1: number; z0: number; z1: number }>;
+  /** Oriented ground footprints of the extra procedural parked scooters, for road-clearance audits. */
+  parkedBikeFootprints: Array<{ x: number; z: number; yaw: number; halfLength: number; halfWidth: number }>;
   anchors: Array<{ id: string; name: string; x: number; y: number; z: number }>;
   stats: {
     buildings: number;
     towers: number;
+    steppedBuildings: number;
     gabledRoofs: number;
     parts: number;
     roads: number;
     props: number;
+    physicalMedians: number;
+    medianLengthM: number;
     minY: number;
     maxY: number;
     transitionBelt: {
@@ -126,6 +159,32 @@ const rectGap = (
   return Math.hypot(dx, dz);
 };
 
+/** Parametric interval where a road centerline intersects an axis-aligned protected footprint. */
+const segmentRectInterval = (
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  rect: CityRect,
+): [number, number] | null => {
+  const dx = bx - ax;
+  const dz = bz - az;
+  let enter = 0;
+  let exit = 1;
+  for (const [origin, delta, min, max] of [[ax, dx, rect.x0, rect.x1], [az, dz, rect.z0, rect.z1]] as const) {
+    if (Math.abs(delta) < 1e-8) {
+      if (origin < min || origin > max) return null;
+      continue;
+    }
+    const t0 = (min - origin) / delta;
+    const t1 = (max - origin) / delta;
+    enter = Math.max(enter, Math.min(t0, t1));
+    exit = Math.min(exit, Math.max(t0, t1));
+    if (exit <= enter) return null;
+  }
+  return exit > enter ? [enter, exit] : null;
+};
+
 const pointSegmentDistance = (x: number, z: number, ax: number, az: number, bx: number, bz: number): number => {
   const vx = bx - ax;
   const vz = bz - az;
@@ -144,8 +203,15 @@ const inset = (r: CityBuilding, k: number) => {
  * Dựng toàn bộ hình học của thành phố.
  * `maxParts` chặn trần để trang web không bao giờ dựng quá nặng (mặc định đủ cho ~4.400 toà).
  */
-export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): CityMesh => {
+export interface BuildCityMeshOptions {
+  maxParts?: number;
+  /** Existing solid building footprints from OpenWorldEngine and the attached core neighborhood. */
+  protectedSolidRects?: readonly CityRect[];
+}
+
+export const buildCityMesh = (city: City, opts: BuildCityMeshOptions = {}): CityMesh => {
   const maxParts = opts.maxParts ?? 120_000;
+  const protectedSolidRects = opts.protectedSolidRects ?? [];
   const boxes: Part[] = [];
   const prisms: Part[] = [];
   const gables: Part[] = [];
@@ -156,10 +222,14 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
   // `boxes` nên bị dán vân cửa sổ của toà nhà — mặt đường vì thế thành một tấm lưới đen.
   const flat: Part[] = [];
   const kerbs: Part[] = [];
+  const medians: Part[] = [];
+  const medianSolids: Array<{ x0: number; x1: number; z0: number; z1: number }> = [];
+  let medianLengthM = 0;
   const drums: Part[] = [];
   const poles: Part[] = [];
   const byDistrict = new Map(city.districts.map((d) => [d.id, d]));
   let towers = 0;
+  let steppedBuildings = 0;
   let gabledRoofs = 0;
   let transitionLowRiseBuildings = 0;
   const transitionEnabled = city.metrics.anchorsServedByRealWorld.length > 0;
@@ -229,13 +299,13 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
     }
   };
 
-  const push = (list: Part[], p: Part) => {
-    if (parts >= maxParts) return;
-    if (partHitsRealMap(p)) return;
+  const push = (list: Part[], p: Part): boolean => {
+    if (parts >= maxParts || partHitsRealMap(p)) return false;
     parts += 1;
     list.push(p);
     minY = Math.min(minY, p.y);
     maxY = Math.max(maxY, p.y + p.sy);
+    return true;
   };
   const box = (p: Part) => push(boxes, p);
   const flatBox = (p: Part) => pushTiled(p);
@@ -263,7 +333,10 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       // hơn lòng đường nên nó che mất đường, cả phố ra một dải xám.
       // Vỉa hè phải DỪNG ở ngã tư: chạy suốt chiều dài đoạn thì dải hè băng ngang lòng đường của
       // phố cắt qua — nhìn như một thanh xám nổi giữa ngã tư.
+      // Pavement/kerbs stop on both sides of a junction. Asphalt instead leaves one deterministic
+      // through-road intact; cutting every crossing line used to remove the intersection surface.
       const cuts: Array<{ t: number; half: number }> = [];
+      const asphaltCuts: Array<{ t: number; half: number }> = [];
       for (const o of city.streets) {
         if (o === s) continue;
         for (let j = 0; j < o.points.length - 1; j += 1) {
@@ -277,21 +350,31 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
           if (Math.abs(den) < 1e-6) continue;
           const t = ((ox0 - ax) * ez - (oz0 - az) * ex) / den;
           const u = ((ox0 - ax) * dz - (oz0 - az) * dx) / den;
-          if (t <= 0 || t >= 1 || u < 0 || u > 1) continue;
+          if (t < 0 || t > 1 || u < 0 || u > 1) continue;
           cuts.push({ t, half: (o.widthM / 2 + 1.2) / len });
+          if (!keepsAsphaltThroughJunction(s, o)) {
+            const otherLength = Math.hypot(ex, ez);
+            const otherNormalX = -ez / Math.max(otherLength, 1e-6);
+            const otherNormalZ = ex / Math.max(otherLength, 1e-6);
+            const projectedHalfWidth = (o.widthM / 2) * Math.abs((dx / len) * otherNormalX + (dz / len) * otherNormalZ);
+            // Each road slab extends 0.15 m beyond its centerline span to close end seams.
+            // Add that extension here so the branch meets, but does not leave a 1.2 m asphalt gap.
+            asphaltCuts.push({ t, half: (projectedHalfWidth + 0.15) / len });
+          }
         }
       }
-      // Cắt theo 9 vùng của map chuẩn: tuyến dừng đúng mép vùng (cộng lề 2 m), không chạy vào
-      // trong rồi bị bộ lọc `partHitsRealMap` xoá cả đoạn dài.
+      // Cắt theo 9 vùng của map chuẩn, cộng lề 2 m và nửa bề rộng asphalt. Nếu chỉ cắt tim đường,
+      // tấm mặt đường vẫn chạm map; bộ lọc sẽ xoá nguyên tile 24 m và để lại một lỗ lớn bên ngoài.
       for (const r of REAL_WORLD_RECTS) {
         const dx0 = bx - ax;
         const dz0 = bz - az;
+        const mapMargin = REAL_WORLD_MARGIN_M + w / 2;
         let rt0 = 0;
         let rt1 = 1;
         let keep = true;
         const axes: Array<[number, number, number, number]> = [
-          [ax, dx0, r.x0 - REAL_WORLD_MARGIN_M, r.x1 + REAL_WORLD_MARGIN_M],
-          [az, dz0, r.z0 - REAL_WORLD_MARGIN_M, r.z1 + REAL_WORLD_MARGIN_M],
+          [ax, dx0, r.x0 - mapMargin, r.x1 + mapMargin],
+          [az, dz0, r.z0 - mapMargin, r.z1 + mapMargin],
         ];
         for (const [p0, d0, lo, hi] of axes) {
           if (Math.abs(d0) < 1e-6) {
@@ -311,7 +394,45 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
           }
         }
         if (!keep || rt1 <= 0 || rt0 >= 1) continue;
-        cuts.push({ t: (rt0 + rt1) / 2, half: (rt1 - rt0) / 2 });
+        // Asphalt spans extend 0.15 m beyond each endpoint. Move the cut slightly farther out
+        // so `partHitsRealMap` cannot reject an otherwise long, valid road slab for touching the map.
+        const mapCut = { t: (rt0 + rt1) / 2, half: (rt1 - rt0) / 2 + 0.2 / len };
+        cuts.push(mapCut);
+        asphaltCuts.push(mapCut);
+      }
+      // The hand-built world includes buildings outside its walkable bounds. Clip new city surfaces
+      // against their actual solid footprints (and the attached core houses), without expanding a
+      // road's clearance along its tangent: that used to punch oversized holes beside façades.
+      const tangentX = (bx - ax) / len;
+      const tangentZ = (bz - az) / len;
+      const cutAgainstSolids = (normalMargin: number) => ({
+        x: Math.abs(tangentZ) * normalMargin + Math.abs(tangentX) * 0.25,
+        z: Math.abs(tangentX) * normalMargin + Math.abs(tangentZ) * 0.25,
+      });
+      const asphaltClearance = cutAgainstSolids(w / 2 + 0.25);
+      const pavementClearance = cutAgainstSolids(w / 2 + walk + 0.25);
+      for (const solid of protectedSolidRects) {
+        const asphaltInterval = segmentRectInterval(ax, az, bx, bz, {
+          x0: solid.x0 - asphaltClearance.x,
+          x1: solid.x1 + asphaltClearance.x,
+          z0: solid.z0 - asphaltClearance.z,
+          z1: solid.z1 + asphaltClearance.z,
+        });
+        if (asphaltInterval) {
+          const [t0, t1] = asphaltInterval;
+          asphaltCuts.push({ t: (t0 + t1) / 2, half: (t1 - t0) / 2 + 0.2 / len });
+        }
+
+        const pavementInterval = segmentRectInterval(ax, az, bx, bz, {
+          x0: solid.x0 - pavementClearance.x,
+          x1: solid.x1 + pavementClearance.x,
+          z0: solid.z0 - pavementClearance.z,
+          z1: solid.z1 + pavementClearance.z,
+        });
+        if (pavementInterval) {
+          const [t0, t1] = pavementInterval;
+          cuts.push({ t: (t0 + t1) / 2, half: (t1 - t0) / 2 + 0.2 / len });
+        }
       }
       // Khu phố gốc tự vẽ lòng đường + hè của nó: cắt bỏ đoạn tuyến sinh tự động nằm trong vùng đó,
       // nếu không hai tấm nhựa chồng nhau và mép đường hiện một bậc.
@@ -323,18 +444,35 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
         if (g0 > -0.1 && g1 < 1.1) {
           const t0 = Math.max(0, ax < bx ? g0 : 1 - g1);
           const t1 = Math.min(1, ax < bx ? g1 : 1 - g0);
-          if (t1 > t0) cuts.push({ t: (t0 + t1) / 2, half: (t1 - t0) / 2 });
+          if (t1 > t0) {
+            const coreCut = { t: (t0 + t1) / 2, half: (t1 - t0) / 2 };
+            cuts.push(coreCut);
+            asphaltCuts.push(coreCut);
+          }
         }
       }
-      cuts.sort((a2, b2) => a2.t - b2.t);
-      const spans: Array<[number, number]> = [];
-      let from = 0;
-      for (const c of cuts) {
-        const to = Math.max(from, c.t - c.half);
-        if (to - from > 0.004) spans.push([from, to]);
-        from = Math.max(from, c.t + c.half);
-      }
-      if (1 - from > 0.004) spans.push([from, 1]);
+      const spansForCuts = (source: Array<{ t: number; half: number }>): Array<[number, number]> => {
+        const intervals = source
+          .map((cut) => [Math.max(0, cut.t - cut.half), Math.min(1, cut.t + cut.half)] as [number, number])
+          .filter(([start, end]) => end > start)
+          .sort((a, b) => a[0] - b[0]);
+        const merged: Array<[number, number]> = [];
+        for (const [start, end] of intervals) {
+          const last = merged[merged.length - 1];
+          if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+          else merged.push([start, end]);
+        }
+        const spans: Array<[number, number]> = [];
+        let from = 0;
+        for (const [start, end] of merged) {
+          if (start - from > 0.004) spans.push([from, start]);
+          from = Math.max(from, end);
+        }
+        if (1 - from > 0.004) spans.push([from, 1]);
+        return spans;
+      };
+      const spans = spansForCuts(cuts);
+      const asphaltSpans = spansForCuts(asphaltCuts);
       const off = w / 2 + walk / 2;
       for (const sgn of [-1, 1]) {
         for (const [t0, t1] of spans) {
@@ -351,7 +489,7 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
           });
         }
       }
-      for (const [t0, t1] of spans) {
+      for (const [t0, t1] of asphaltSpans) {
         const segLen = (t1 - t0) * len;
         const mid = (t0 + t1) / 2;
         flatBox({
@@ -380,6 +518,63 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
           });
         }
       }
+      // Raised centre islands occupy a reserve inside the avenue's unchanged 21.2 m corridor.
+      // Median noses stay clear of junction mouths; their XZ boxes are returned as player colliders.
+      if (s.klass === "avenue" && w >= CITY_AVENUE_WIDTH - 1e-6) {
+        const medianWidth = CITY_AVENUE_MEDIAN_WIDTH_M;
+        const curbWidth = 0.16;
+        const tx = (bx - ax) / len;
+        const tz = (bz - az) / len;
+        const normalX = -tz;
+        const normalZ = tx;
+        for (const [t0, t1] of spans) {
+          const spanLength = (t1 - t0) * len;
+          if (spanLength <= CITY_MEDIAN_MIN_SPAN_M) continue;
+          const spanStart = { x: ax + (bx - ax) * t0, z: az + (bz - az) * t0 };
+          const spanEnd = { x: ax + (bx - ax) * t1, z: az + (bz - az) * t1 };
+          // The protected-map join and its access throat need a longer nose setback: bus traffic
+          // transitions across the avenue below the median tip. Other street/intersection noses
+          // retain the standard 8 m setback.
+          const startClearance = inRealWorld(spanStart.x, spanStart.z, REAL_WORLD_MARGIN_M + 1)
+            ? CITY_MEDIAN_REAL_WORLD_END_CLEARANCE_M
+            : CITY_MEDIAN_END_CLEARANCE_M;
+          const endClearance = inRealWorld(spanEnd.x, spanEnd.z, REAL_WORLD_MARGIN_M + 1)
+            ? CITY_MEDIAN_REAL_WORLD_END_CLEARANCE_M
+            : CITY_MEDIAN_END_CLEARANCE_M;
+          const startT = t0 + startClearance / len;
+          const endT = t1 - endClearance / len;
+          const length = (endT - startT) * len;
+          if (length <= 0 || parts + 3 > maxParts) continue;
+          const centreT = (startT + endT) / 2;
+          const x = ax + (bx - ax) * centreT;
+          const z = az + (bz - az) * centreT;
+          const island: Part = {
+            x, y: 0.02, z, sx: length, sy: 0.08, sz: medianWidth - curbWidth * 2,
+            ry, color: "#6d7952",
+          };
+          const curbs: Part[] = [-1, 1].map((side) => ({
+            x: x + normalX * side * (medianWidth / 2 - curbWidth / 2),
+            y: 0,
+            z: z + normalZ * side * (medianWidth / 2 - curbWidth / 2),
+            sx: length,
+            sy: 0.17,
+            sz: curbWidth,
+            ry,
+            color: "#bdb7a8",
+          }));
+          if ([island, ...curbs].some(partHitsRealMap)) continue;
+          const pushed = push(medians, island) && curbs.every((curb) => push(kerbs, curb));
+          if (!pushed) continue;
+
+          const c = Math.abs(Math.cos(ry));
+          const sn = Math.abs(Math.sin(ry));
+          const hx = (c * length + sn * medianWidth) / 2;
+          const hz = (sn * length + c * medianWidth) / 2;
+          medianSolids.push({ x0: x - hx, x1: x + hx, z0: z - hz, z1: z + hz });
+          medianLengthM += length;
+        }
+      }
+
       // Vạch kẻ mặt đường: map chuẩn dùng **tim kép vàng** cho đại lộ và **vạch trắng** cho phố
       // (`simulation/street.ts` — "double yellow median & dashed lane markings"). Trước đây thành
       // phố chỉ có một hàng gạch vàng nhạt, nên đại lộ đọc ra "đường nháp".
@@ -547,6 +742,7 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       continue;
     }
 
+    const roofPick = hash01(b.x0 * 5.3 + b.z1 * 3.7);
     const isTower = !transitionBuilding && (visualFloors >= 9 || b.anchor === "bitexco") && w > 7.5 && d > 7.5;
     if (isTower) {
       const minSide = Math.min(w, d);
@@ -582,11 +778,54 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       continue;
     }
 
+    // Mid-rise shophouses and apartments often step back at the upper floors instead of keeping
+    // one uninterrupted cuboid silhouette. Keep a full street-level podium, then recess a compact
+    // top volume with a roof deck/parapet; this rule is deterministic and spans every district.
+    const stepChance = klass === "corporate" ? 0.7 : klass === "tourist" ? 0.58 : 0.38;
+    const stepped = !b.anchor && !transitionBuilding && visualFloors >= 4 && visualFloors <= 8
+      && Math.max(w, d) >= 7.5 && roofPick < stepChance;
+    if (stepped) {
+      const upperHeight = Math.min(7.2, Math.max(3.0, h * (0.18 + roofPick * 0.1)));
+      const podiumHeight = h - upperHeight;
+      const setbackX = Math.min(w * 0.12, 0.45 + hash01(b.z0 * 2.3 + b.x1) * 0.75);
+      const setbackZ = Math.min(d * 0.16, 0.35 + hash01(b.x0 * 3.7 + b.z1) * 0.55);
+      const upper: CityRect = {
+        x0: b.x0 + setbackX,
+        x1: b.x1 - setbackX,
+        z0: b.z0 + setbackZ,
+        z1: b.z1 - setbackZ,
+      };
+      box({ x: cx, y: 0, z: cz, sx: w, sy: podiumHeight, sz: d, color: base });
+      streetFront(podiumHeight);
+      box({
+        x: (upper.x0 + upper.x1) / 2,
+        y: podiumHeight,
+        z: (upper.z0 + upper.z1) / 2,
+        sx: upper.x1 - upper.x0,
+        sy: upperHeight,
+        sz: upper.z1 - upper.z0,
+        color: mixHex(base, "#ffffff", 0.07 + roofPick * 0.08),
+      });
+      const cap = 0.24;
+      const capColor = mixHex(base, "#ffffff", 0.12);
+      box({
+        x: (upper.x0 + upper.x1) / 2, y: h, z: (upper.z0 + upper.z1) / 2,
+        sx: Math.max(2.4, upper.x1 - upper.x0 - cap * 2), sy: 0.12,
+        sz: Math.max(2.4, upper.z1 - upper.z0 - cap * 2), color: mixHex(tileC, "#ffffff", 0.16),
+      });
+      if (upper.x1 - upper.x0 > cap * 4 && upper.z1 - upper.z0 > cap * 4) {
+        box({ x: (upper.x0 + upper.x1) / 2, y: h, z: upper.z0 + cap / 2, sx: upper.x1 - upper.x0, sy: 0.34, sz: cap, color: capColor });
+        box({ x: (upper.x0 + upper.x1) / 2, y: h, z: upper.z1 - cap / 2, sx: upper.x1 - upper.x0, sy: 0.34, sz: cap, color: capColor });
+        box({ x: upper.x0 + cap / 2, y: h, z: (upper.z0 + upper.z1) / 2, sx: cap, sy: 0.34, sz: upper.z1 - upper.z0 - cap * 2, color: capColor });
+        box({ x: upper.x1 - cap / 2, y: h, z: (upper.z0 + upper.z1) / 2, sx: cap, sy: 0.34, sz: upper.z1 - upper.z0 - cap * 2, color: capColor });
+      }
+      steppedBuildings += 1;
+      continue;
+    }
+
     // Nhà ống / chợ / ga: thân một khối, mái ngói dốc hay mái bằng.
     box({ x: cx, y: 0, z: cz, sx: w, sy: h, sz: d, color: base });
     streetFront(h);
-
-    const roofPick = hash01(b.x0 * 5.3 + b.z1 * 3.7);
     const wantGable = b.kind === "market"
       || ((klass === "residential" || klass === "market") && visualFloors <= 3 && w > 3 && d > 3 && w < 26 && roofPick < 0.55);
     const sheetRoof = !wantGable && (klass === "residential" || klass === "market") && visualFloors <= 3 && roofPick > 0.85;
@@ -659,6 +898,152 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
   // Thiếu hai thứ này thì phố chỉ là dãy hộp có cửa sổ.
   let overhead = 0;
   let bikes = 0;
+  const parkedBikeFootprints: Array<{ x: number; z: number; yaw: number; halfLength: number; halfWidth: number }> = [];
+  const PARKED_BIKE_HALF_LENGTH = 0.8;
+  const PARKED_BIKE_HALF_WIDTH = 0.31;
+  const BIKE_CLEARANCE = 0.12;
+  const parkedBikeBounds = (x: number, z: number, yaw: number): CityRect => {
+    const forward = { x: Math.cos(yaw), z: -Math.sin(yaw) };
+    const side = { x: Math.sin(yaw), z: Math.cos(yaw) };
+    const hx = (PARKED_BIKE_HALF_LENGTH + BIKE_CLEARANCE) * Math.abs(forward.x)
+      + (PARKED_BIKE_HALF_WIDTH + BIKE_CLEARANCE) * Math.abs(side.x);
+    const hz = (PARKED_BIKE_HALF_LENGTH + BIKE_CLEARANCE) * Math.abs(forward.z)
+      + (PARKED_BIKE_HALF_WIDTH + BIKE_CLEARANCE) * Math.abs(side.z);
+    return { x0: x - hx, x1: x + hx, z0: z - hz, z1: z + hz };
+  };
+  const parkedBikeHitsStreet = (x: number, z: number, yaw: number, street: (typeof city.streets)[number]) => {
+    const bikeForward = { x: Math.cos(yaw), z: -Math.sin(yaw) };
+    const bikeSide = { x: Math.sin(yaw), z: Math.cos(yaw) };
+    for (let i = 1; i < street.points.length; i += 1) {
+      const [ax, az] = street.points[i - 1];
+      const [bx, bz] = street.points[i];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const length = Math.hypot(dx, dz);
+      if (length < 1e-6) continue;
+      const roadForward = { x: dx / length, z: dz / length };
+      const roadSide = { x: -roadForward.z, z: roadForward.x };
+      const centerX = (ax + bx) / 2;
+      const centerZ = (az + bz) / 2;
+      const separated = [bikeForward, bikeSide, roadForward, roadSide].some((axis) => {
+        const bikeRadius = (PARKED_BIKE_HALF_LENGTH + BIKE_CLEARANCE) * Math.abs(axis.x * bikeForward.x + axis.z * bikeForward.z)
+          + (PARKED_BIKE_HALF_WIDTH + BIKE_CLEARANCE) * Math.abs(axis.x * bikeSide.x + axis.z * bikeSide.z);
+        const roadRadius = (length / 2 + 0.15) * Math.abs(axis.x * roadForward.x + axis.z * roadForward.z)
+          + street.widthM / 2 * Math.abs(axis.x * roadSide.x + axis.z * roadSide.z);
+        const distance = Math.abs((x - centerX) * axis.x + (z - centerZ) * axis.z);
+        return distance >= bikeRadius + roadRadius;
+      });
+      if (!separated) return true;
+    }
+    return false;
+  };
+
+  // Static building and ground-prop buckets keep this one-time placement check local in a 5000-building map.
+  const BIKE_CELL = 16;
+  const solidBuildingGrid = new Map<string, CityBuilding[]>();
+  for (const building of city.buildings) {
+    if (building.walkable) continue;
+    const i0 = Math.floor(building.x0 / BIKE_CELL);
+    const i1 = Math.floor(building.x1 / BIKE_CELL);
+    const j0 = Math.floor(building.z0 / BIKE_CELL);
+    const j1 = Math.floor(building.z1 / BIKE_CELL);
+    for (let ix = i0; ix <= i1; ix += 1) {
+      for (let iz = j0; iz <= j1; iz += 1) {
+        const key = `${ix}:${iz}`;
+        const list = solidBuildingGrid.get(key);
+        if (list) list.push(building);
+        else solidBuildingGrid.set(key, [building]);
+      }
+    }
+  }
+  const solidBuildingOverlap = (bounds: CityRect) => {
+    const i0 = Math.floor(bounds.x0 / BIKE_CELL);
+    const i1 = Math.floor(bounds.x1 / BIKE_CELL);
+    const j0 = Math.floor(bounds.z0 / BIKE_CELL);
+    const j1 = Math.floor(bounds.z1 / BIKE_CELL);
+    const seen = new Set<CityBuilding>();
+    for (let ix = i0; ix <= i1; ix += 1) {
+      for (let iz = j0; iz <= j1; iz += 1) {
+        for (const building of solidBuildingGrid.get(`${ix}:${iz}`) ?? []) {
+          if (seen.has(building)) continue;
+          seen.add(building);
+          if (overlapsRect(bounds, building)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const groundPropRadius: Record<string, number> = {
+    tree: 0.16, lamp: 0.24, bin: 0.45, moto: 1.17, stall: 0.95,
+    sign: 0.45, cone: 0.26, hoarding: 1.72, tank: 0.7, clothes: 0.8, shrine: 0.46,
+  };
+  const propBuckets = new Map<string, Array<{ x: number; z: number; radius: number }>>();
+  for (const prop of city.props) {
+    const radius = groundPropRadius[prop.kind] ?? 0;
+    if (!radius) continue;
+    const i0 = Math.floor((prop.x - radius) / BIKE_CELL);
+    const i1 = Math.floor((prop.x + radius) / BIKE_CELL);
+    const j0 = Math.floor((prop.z - radius) / BIKE_CELL);
+    const j1 = Math.floor((prop.z + radius) / BIKE_CELL);
+    for (let ix = i0; ix <= i1; ix += 1) {
+      for (let iz = j0; iz <= j1; iz += 1) {
+        const key = `${ix}:${iz}`;
+        const list = propBuckets.get(key);
+        const entry = { x: prop.x, z: prop.z, radius };
+        if (list) list.push(entry);
+        else propBuckets.set(key, [entry]);
+      }
+    }
+  }
+  const PARKED_BIKE_SPACING_M = 1.8;
+  const PARKED_BIKE_CELL_M = 4;
+  const parkedBikeGrid = new Map<string, Array<{ x: number; z: number }>>();
+  const parkedBikePlacementClear = (x: number, z: number, yaw: number) => {
+    const bounds = parkedBikeBounds(x, z, yaw);
+    if (
+      bounds.x0 <= city.frame.x0 || bounds.x1 >= city.frame.x1 || bounds.z0 <= city.frame.z0 || bounds.z1 >= city.frame.z1 ||
+      inRealWorld(x, z, REAL_WORLD_MARGIN_M + 1) || solidBuildingOverlap(bounds) ||
+      city.water.some((waterRect) => overlapsRect(bounds, waterRect)) ||
+      city.streets.some((street) => parkedBikeHitsStreet(x, z, yaw, street))
+    ) return false;
+
+    const i0 = Math.floor((bounds.x0 - 1.9) / BIKE_CELL);
+    const i1 = Math.floor((bounds.x1 + 1.9) / BIKE_CELL);
+    const j0 = Math.floor((bounds.z0 - 1.9) / BIKE_CELL);
+    const j1 = Math.floor((bounds.z1 + 1.9) / BIKE_CELL);
+    for (let ix = i0; ix <= i1; ix += 1) {
+      for (let iz = j0; iz <= j1; iz += 1) {
+        for (const prop of propBuckets.get(`${ix}:${iz}`) ?? []) {
+          if (Math.hypot(prop.x - x, prop.z - z) < 1 + prop.radius) return false;
+        }
+      }
+    }
+
+    const bx0 = Math.floor((x - PARKED_BIKE_SPACING_M) / PARKED_BIKE_CELL_M);
+    const bx1 = Math.floor((x + PARKED_BIKE_SPACING_M) / PARKED_BIKE_CELL_M);
+    const bz0 = Math.floor((z - PARKED_BIKE_SPACING_M) / PARKED_BIKE_CELL_M);
+    const bz1 = Math.floor((z + PARKED_BIKE_SPACING_M) / PARKED_BIKE_CELL_M);
+    for (let ix = bx0; ix <= bx1; ix += 1) {
+      for (let iz = bz0; iz <= bz1; iz += 1) {
+        for (const other of parkedBikeGrid.get(`${ix}:${iz}`) ?? []) {
+          if (Math.hypot(other.x - x, other.z - z) < PARKED_BIKE_SPACING_M) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const registerParkedBike = (x: number, z: number, yaw: number) => {
+    const footprint = {
+      x, z, yaw,
+      halfLength: PARKED_BIKE_HALF_LENGTH,
+      halfWidth: PARKED_BIKE_HALF_WIDTH,
+    };
+    parkedBikeFootprints.push(footprint);
+    const key = `${Math.floor(x / PARKED_BIKE_CELL_M)}:${Math.floor(z / PARKED_BIKE_CELL_M)}`;
+    const list = parkedBikeGrid.get(key);
+    if (list) list.push({ x, z });
+    else parkedBikeGrid.set(key, [{ x, z }]);
+  };
   const spanWire = (a: [number, number, number], b: [number, number, number], thick: number, color: string) => {
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
@@ -677,6 +1062,8 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
     overhead += 1;
   };
   const parkBike = (x: number, z: number, ry: number, seed: number) => {
+    if (!parkedBikePlacementClear(x, z, ry)) return;
+    registerParkedBike(x, z, ry);
     const dx = Math.cos(ry);
     const dz = -Math.sin(ry);
     const c = BIKE[Math.floor(hash01(seed) * BIKE.length) % BIKE.length];
@@ -744,7 +1131,9 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
           const seed = ax * 0.7 + az * 1.3 + k * 2.7 + i;
           if (hash01(seed) > (s.klass === "alley" ? 0.5 : 0.78)) continue;
           const sideB = hash01(seed + 11) > 0.5 ? 1 : -1;
-          const bOff = w / 2 + walk * 0.3;
+          // Sidewalk mesh spans [road edge, road edge + walk], so park at its centre rather than
+          // the inner third; the scooter's lean otherwise rotates its ground footprint onto asphalt.
+          const bOff = w / 2 + walk / 2;
           const t = (k + 0.5) / n;
           const px = ax + (bx - ax) * t + Math.sin(ry) * bOff * sideB;
           const pz = az + (bz - az) * t + Math.cos(ry) * bOff * sideB;
@@ -825,22 +1214,24 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
       // vuông 0,16 × 4,6 m**, nên ban đêm phố không có đèn mà ban ngày cũng không ra cột đèn.
       push(poles, { x: p.x, y: 0, z: p.z, sx: 0.19, sy: 7.6, sz: 0.19, color: "#5a6066" });
       push(details, { x: p.x, y: 0, z: p.z, sx: 0.34, sy: 0.7, sz: 0.34, color: "#2a3034" });
-      const dir = hash01(p.x * 3.1 + p.z * 1.7) > 0.5 ? 1 : -1;
-      const alongX = hash01(p.z * 2.7 + p.x * 0.9) > 0.5;
-      push(details, alongX
-        ? { x: p.x + dir, y: 7.5, z: p.z, sx: 2.0, sy: 0.09, sz: 0.09, color: "#5a6066" }
-        : { x: p.x, y: 7.5, z: p.z + dir, sx: 0.09, sy: 0.09, sz: 2.0, color: "#5a6066" });
-      const hx = alongX ? p.x + dir * 2.1 : p.x;
-      const hz = alongX ? p.z : p.z + dir * 2.1;
-      push(details, { x: hx, y: 7.78, z: hz, sx: 0.64, sy: 0.14, sz: 0.34, color: "#2a3034" });
-      push(details, { x: hx, y: 7.68, z: hz, sx: 0.52, sy: 0.06, sz: 0.24, color: "#ffdca4" });
+      const headingX = Math.sin(p.rot);
+      const headingZ = Math.cos(p.rot);
+      const armX = p.x + headingX;
+      const armZ = p.z + headingZ;
+      push(details, {
+        x: armX, y: 7.5, z: armZ, sx: 0.09, sy: 0.09, sz: 2.0, ry: p.rot, color: "#5a6066",
+      });
+      const hx = p.x + headingX * 2.1;
+      const hz = p.z + headingZ * 2.1;
+      push(details, { x: hx, y: 7.78, z: hz, sx: 0.64, sy: 0.14, sz: 0.34, ry: p.rot, color: "#2a3034" });
+      push(details, { x: hx, y: 7.68, z: hz, sx: 0.52, sy: 0.06, sz: 0.24, ry: p.rot, color: "#ffdca4" });
       props += 1;
     } else if (p.kind === "stall") {
       flatBox({ x: p.x, y: 0, z: p.z, sx: 1.5, sy: 2.1, sz: 1.5, color: "#b06a4a" });
       flatBox({ x: p.x, y: 2.1, z: p.z, sx: 2.1, sy: 0.16, sz: 2.1, color: "#c94f3a" });
       props += 1;
     } else if (p.kind === "moto") {
-      flatBox({ x: p.x, y: 0, z: p.z, sx: 0.8, sy: 1.05, sz: 1.9, ry: hash01(p.x) * 3.14, color: "#5a5f6a" });
+      flatBox({ x: p.x, y: 0, z: p.z, sx: 0.8, sy: 1.05, sz: 1.9, ry: p.rot, color: "#5a5f6a" });
       props += 1;
     } else if (p.kind === "bin") {
       // Thùng rác nhựa xanh — đúng màu `binGreen` (0x2c4236) của `saigonProps.ts` bên map chuẩn.
@@ -1080,11 +1471,20 @@ export const buildCityMesh = (city: City, opts: { maxParts?: number } = {}): Cit
     });
   }
 
+  const poleSolids = poles.map((pole) => {
+    const halfX = Math.max(0.2, pole.sx / 2);
+    const halfZ = Math.max(0.2, pole.sz / 2);
+    return { x0: pole.x - halfX, x1: pole.x + halfX, z0: pole.z - halfZ, z1: pole.z + halfZ };
+  });
+
   return {
-    boxes, flat, kerbs, prisms, gables, trunks, canopies, details, drums, poles, anchors,
+    boxes, flat, kerbs, medians, medianSolids, prisms, gables, trunks, canopies, details, drums, poles, poleSolids,
+    parkedBikeFootprints, anchors,
     stats: {
       buildings: city.buildings.filter((b) => !b.walkable).length,
-      towers, gabledRoofs, parts, roads, props,
+      towers, steppedBuildings, gabledRoofs, parts, roads, props,
+      physicalMedians: medians.length,
+      medianLengthM: Math.round(medianLengthM * 10) / 10,
       minY: Number.isFinite(minY) ? minY : 0,
       // Toà cao nhất trong scene có thể là toà của **map thật** (Landmark 81, 461 m) — nó không phải
       // khối nào của `cityMesh` nên phải cộng tay, nếu không con số "cao nhất" của thành phố còn 117 m.

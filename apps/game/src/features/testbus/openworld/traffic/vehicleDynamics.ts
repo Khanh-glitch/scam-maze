@@ -27,9 +27,11 @@ export function updateVehicleDynamicsAndRig(
   const rig = v.rig;
   if (!rig) return;
 
-  // 1. Place outer root smoothly in world space
+  // 1. Place the outer root and cull detailed rigs beyond the shared 135 m traffic LOD.
+  // Simulation continues citywide; the rig becomes visible again as the player approaches.
   rig.root.position.set(v.x, 0, v.z);
   rig.root.rotation.y = v.yaw;
+  rig.root.visible = v.lodTier < 2;
 
   // Coarse LOD (>135m): skip suspension, steering & head gaze
   if (v.lodTier === 2) return;

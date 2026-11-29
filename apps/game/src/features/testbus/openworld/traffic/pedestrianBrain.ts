@@ -3,6 +3,21 @@ import type { TrafficSignalController } from "./signalController";
 import type { CrosswalkSpec, PedestrianObstacle, VehicleAgent } from "./types";
 
 export type PedPhase = "sidewalk" | "wait_curb" | "crossing";
+export type PedestrianActivity = "walking" | "waiting" | "queue" | "talking" | "phone" | "vendor";
+export type PedestrianAxis = "ns" | "ew";
+
+export interface PedestrianWaypoint {
+  x: number;
+  z: number;
+}
+
+export interface PedestrianStaticObstacle {
+  id: string;
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
 
 export interface SmartPedestrianAgent {
   id: string;
@@ -20,6 +35,12 @@ export interface SmartPedestrianAgent {
   patrolZMin: number;
   patrolZMax: number;
   patrolDir: 1 | -1;
+  /** Optional city sidewalk route; walkers reverse at its ends and only use matching zebra axes. */
+  route: readonly PedestrianWaypoint[] | null;
+  routeWaypoint: number;
+  routeDirection: 1 | -1;
+  crossingAxis: PedestrianAxis | null;
+  activity: PedestrianActivity;
   /** Crosswalk assignment when crossing a Saigon zebra strip */
   crosswalkId: string | null;
   crossFromA: boolean;
@@ -41,12 +62,45 @@ export class PedestrianBrain {
   private readonly signals: TrafficSignalController;
   readonly agents: SmartPedestrianAgent[] = [];
   private readonly crosswalkList: CrosswalkSpec[] = [];
+  private readonly crosswalkIds = new Set<string>();
+  private readonly staticObstacleCells = new Map<string, PedestrianStaticObstacle[]>();
+  private readonly staticObstacleCellSize = 16;
 
   constructor(graph: SaigonRoadGraph, signals: TrafficSignalController) {
     this.graph = graph;
     this.signals = signals;
-    for (const cw of graph.crosswalks.values()) {
-      this.crosswalkList.push(cw);
+    this.refreshCrosswalks();
+  }
+
+  /** Refresh the same brain after procedural city junctions and crosswalks are added to the graph. */
+  refreshCrosswalks(): number {
+    let added = 0;
+    for (const crosswalk of this.graph.crosswalks.values()) {
+      if (this.crosswalkIds.has(crosswalk.id)) continue;
+      this.crosswalkIds.add(crosswalk.id);
+      this.crosswalkList.push(crosswalk);
+      added += 1;
+    }
+    return added;
+  }
+
+  /** Index street props/building footprints once so walkers can avoid them without scanning the whole city each frame. */
+  registerStaticObstacles(obstacles: readonly PedestrianStaticObstacle[]): void {
+    this.staticObstacleCells.clear();
+    const size = this.staticObstacleCellSize;
+    for (const obstacle of obstacles) {
+      const minX = Math.floor(obstacle.x0 / size);
+      const maxX = Math.floor(obstacle.x1 / size);
+      const minZ = Math.floor(obstacle.z0 / size);
+      const maxZ = Math.floor(obstacle.z1 / size);
+      for (let cellX = minX; cellX <= maxX; cellX += 1) {
+        for (let cellZ = minZ; cellZ <= maxZ; cellZ += 1) {
+          const key = `${cellX}|${cellZ}`;
+          const bucket = this.staticObstacleCells.get(key);
+          if (bucket) bucket.push(obstacle);
+          else this.staticObstacleCells.set(key, [obstacle]);
+        }
+      }
     }
   }
 
@@ -54,13 +108,23 @@ export class PedestrianBrain {
     id: string;
     x: number;
     z: number;
-    patrolZMin: number;
-    patrolZMax: number;
+    patrolZMin?: number;
+    patrolZMax?: number;
     baseSpeed: number;
     canCross?: boolean;
     seed?: number;
+    route?: readonly PedestrianWaypoint[];
+    routeIndex?: number;
+    routeDirection?: 1 | -1;
+    crossingAxis?: PedestrianAxis;
+    activity?: PedestrianActivity;
+    crossingDelay?: number;
   }): SmartPedestrianAgent {
     const seed = spec.seed ?? this.agents.length + 1;
+    const route = spec.route && spec.route.length > 1 ? [...spec.route] : null;
+    const defaultRouteIndex = route ? (seed % 2 === 0 ? 0 : route.length - 1) : 0;
+    const routeWaypoint = Math.max(0, Math.min((route?.length ?? 1) - 1, spec.routeIndex ?? defaultRouteIndex));
+    const routeDirection = spec.routeDirection ?? (routeWaypoint === 0 ? 1 : -1);
     const agent: SmartPedestrianAgent = {
       id: spec.id,
       x: spec.x,
@@ -73,17 +137,28 @@ export class PedestrianBrain {
       radius: 0.34,
       phase: "sidewalk",
       homeX: spec.x,
-      patrolZMin: spec.patrolZMin,
-      patrolZMax: spec.patrolZMax,
+      patrolZMin: spec.patrolZMin ?? spec.z - 7,
+      patrolZMax: spec.patrolZMax ?? spec.z + 7,
       patrolDir: seed % 2 === 0 ? 1 : -1,
+      route,
+      routeWaypoint,
+      routeDirection,
+      crossingAxis: spec.crossingAxis ?? null,
+      activity: spec.activity ?? "walking",
       crosswalkId: null,
       crossFromA: true,
       crossProgress: 0,
-      nextCrossCooldown: spec.canCross === false ? 1e9 : 6 + (seed * 7.3) % 18,
+      nextCrossCooldown:
+        spec.canCross === false ? 1e9 : spec.crossingDelay ?? 6 + (seed * 7.3) % 18,
       waitTimer: 0,
     };
     this.agents.push(agent);
     return agent;
+  }
+
+  unregisterSidewalkWalker(id: string): void {
+    const index = this.agents.findIndex((agent) => agent.id === id);
+    if (index >= 0) this.agents.splice(index, 1);
   }
 
   update(
@@ -105,14 +180,30 @@ export class PedestrianBrain {
 
       // 1. State Machine: Sidewalk Patrol <-> Curb Wait <-> Zebra Crossing
       if (a.phase === "sidewalk") {
-        if (a.z >= a.patrolZMax) a.patrolDir = -1;
-        else if (a.z <= a.patrolZMin) a.patrolDir = 1;
-        goalX = a.homeX;
-        goalZ = a.z + a.patrolDir * 3.5;
+        if (a.route && a.route.length > 1 && a.activity === "walking") {
+          let target = a.route[a.routeWaypoint];
+          if (Math.hypot(target.x - a.x, target.z - a.z) < 0.7) {
+            let next = a.routeWaypoint + a.routeDirection;
+            if (next < 0 || next >= a.route.length) {
+              a.routeDirection = a.routeDirection === 1 ? -1 : 1;
+              next = a.routeWaypoint + a.routeDirection;
+            }
+            a.routeWaypoint = Math.max(0, Math.min(a.route.length - 1, next));
+            target = a.route[a.routeWaypoint];
+          }
+          goalX = target.x;
+          goalZ = target.z;
+        } else {
+          if (a.z >= a.patrolZMax) a.patrolDir = -1;
+          else if (a.z <= a.patrolZMin) a.patrolDir = 1;
+          goalX = a.homeX;
+          goalZ = a.z + a.patrolDir * 3.5;
+        }
 
-        // Check if walking near a crosswalk endpoint & ready to cross
+        // Check the correct sidewalk axis only, so a city walker reaches a zebra at a real junction.
         if (a.nextCrossCooldown <= 0) {
           for (const cw of this.crosswalkList) {
+            if (a.crossingAxis && cw.pedAxis !== a.crossingAxis) continue;
             const da = Math.hypot(a.x - cw.a.x, a.z - cw.a.z);
             const db = Math.hypot(a.x - cw.b.x, a.z - cw.b.z);
             if (da < 2.2 || db < 2.2) {
@@ -173,9 +264,9 @@ export class PedestrianBrain {
           const distToEnd = Math.hypot(endPt.x - a.x, endPt.z - a.z);
           if (distToEnd < 0.75) {
             a.phase = "sidewalk";
-            a.homeX = endPt.x + (endPt.x > 0 ? 0.6 : -0.6);
+            if (!a.route) a.homeX = endPt.x + (endPt.x > 0 ? 0.6 : -0.6);
             a.crosswalkId = null;
-            a.nextCrossCooldown = 18 + (i * 5) % 16;
+            a.nextCrossCooldown = a.route ? 7 + (i * 5) % 9 : 18 + (i * 5) % 16;
             inCrosswalkId = null;
           }
         }
@@ -226,6 +317,46 @@ export class PedestrianBrain {
         fz += (dz / d) * push;
       }
 
+      // Fixed storefront props and building edges use a spatial hash, so street life can sidestep them cheaply.
+      if (this.staticObstacleCells.size > 0) {
+        const cellSize = this.staticObstacleCellSize;
+        const cellX = Math.floor(a.x / cellSize);
+        const cellZ = Math.floor(a.z / cellSize);
+        const visited = new Set<string>();
+        for (let ox = -1; ox <= 1; ox += 1) {
+          for (let oz = -1; oz <= 1; oz += 1) {
+            const bucket = this.staticObstacleCells.get(`${cellX + ox}|${cellZ + oz}`);
+            if (!bucket) continue;
+            for (const obstacle of bucket) {
+              if (visited.has(obstacle.id)) continue;
+              visited.add(obstacle.id);
+              const closestX = Math.max(obstacle.x0, Math.min(a.x, obstacle.x1));
+              const closestZ = Math.max(obstacle.z0, Math.min(a.z, obstacle.z1));
+              let dx = a.x - closestX;
+              let dz = a.z - closestZ;
+              let distance = Math.hypot(dx, dz);
+              if (distance < 1e-4) {
+                const exits = [
+                  { d: a.x - obstacle.x0, x: -1, z: 0 },
+                  { d: obstacle.x1 - a.x, x: 1, z: 0 },
+                  { d: a.z - obstacle.z0, x: 0, z: -1 },
+                  { d: obstacle.z1 - a.z, x: 0, z: 1 },
+                ].sort((left, right) => left.d - right.d);
+                dx = exits[0].x;
+                dz = exits[0].z;
+                distance = 0;
+              }
+              const clearance = a.radius + 0.55;
+              if (distance >= clearance) continue;
+              const inv = 1 / Math.max(distance, 0.25);
+              const push = Math.exp((clearance - distance) / 0.34) * 1.35;
+              fx += dx * inv * push;
+              fz += dz * inv * push;
+            }
+          }
+        }
+      }
+
       // Smooth velocity integration with relaxation time τ = 0.28s
       const alpha = Math.min(1, dt / 0.28);
       a.vx += (fx - a.vx) * alpha;
@@ -249,8 +380,8 @@ export class PedestrianBrain {
         a.yaw = lerpAngle(a.yaw, targetYaw, Math.min(1, dt * 8));
       }
 
-      // Report crossing pedestrians (or any ped stepping onto asphalt) to TrafficManager
-      if (inCrosswalkId || (a.x > -12.6 && a.x < -0.2 && a.z > -160 && a.z < 40)) {
+      // Report crossing pedestrians (or legacy map walkers stepping onto the original Bus 06 asphalt) to TrafficManager.
+      if (inCrosswalkId || (!a.route && a.x > -12.6 && a.x < -0.2 && a.z > -160 && a.z < 40)) {
         obstacles.push({
           id: a.id,
           x: a.x,

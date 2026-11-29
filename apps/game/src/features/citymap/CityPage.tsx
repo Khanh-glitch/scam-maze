@@ -4,7 +4,7 @@ import { generateCity, type City } from "./cityGen";
 import { buildCityMesh } from "./cityMesh";
 import { buildCoreWorld, type CoreWorld } from "./coreWorld";
 import { buildRealWorld, type RealWorldHandle } from "./realWorld";
-import { addCityLayer } from "./cityLayer";
+import { addCityLayer, resolveCityChunkMeters } from "./cityLayer";
 
 /**
  * `/saigon` — bản đồ Sài Gòn 2026 SINH TỰ ĐỘNG (`cityGen`) dựng bằng three.js.
@@ -173,8 +173,14 @@ export const CityPage: React.FC<CityPageProps> = ({ onBackToMenu }) => {
     // CẤY THÀNH PHỐ: toàn bộ phần "thành phố sinh tự động" nằm trong `cityLayer.ts` — cùng hàm mà
     // runtime `/testbus` dùng để cấy thành phố vào chính nó, nên hai nơi không thể lệch chất lượng.
     let treeWind: { uTime: { value: number }; uWind: { value: number } } | null = null;
+    let cityLayer: ReturnType<typeof addCityLayer> | null = null;
     {
-      const layer = addCityLayer(scene, city, { meshData, software: SOFT_GL, chunkMeters: Number(qs.get("chunk") ?? 0) || 0 });
+      const layer = addCityLayer(scene, city, {
+        meshData,
+        software: SOFT_GL,
+        chunkMeters: resolveCityChunkMeters(qs.has("chunk") ? Number(qs.get("chunk")) : undefined),
+      });
+      cityLayer = layer;
       treeWind = layer.wind;
     }
 
@@ -420,6 +426,7 @@ export const CityPage: React.FC<CityPageProps> = ({ onBackToMenu }) => {
       const dt = Math.min(0.05, clock.getDelta());
       const now = clock.elapsedTime;
       if (treeWind) treeWind.uTime.value = now;
+      cityLayer?.update(camera.position.x, camera.position.z);
       coreWorld?.update(dt, now);
       realWorld?.update(dt, now, camera);
       const boost = keys.has("shift") ? 4 : 1;

@@ -15,6 +15,13 @@ export const CITY_STREET_WIDTH = ROAD_WIDTH;
 export const CITY_MINOR_WIDTH = 7.2;
 /** Hành lang Đại lộ 3/2 trong `openWorldBounds.json`: z −86,6 … −65,4. */
 export const CITY_AVENUE_WIDTH = 21.2;
+/** Raised island reserved inside the avenue corridor; the total 21.2 m road specification is unchanged. */
+export const CITY_AVENUE_MEDIAN_WIDTH_M = 1.2;
+/** Keep median noses clear of junction mouths and map-boundary tapers. */
+export const CITY_MEDIAN_END_CLEARANCE_M = 8;
+/** Extra nose setback where an avenue span meets the hand-built map or its access throat. */
+export const CITY_MEDIAN_REAL_WORLD_END_CLEARANCE_M = 18;
+export const CITY_MEDIAN_MIN_SPAN_M = 40;
 export const CITY_RING_WIDTH = ROAD_WIDTH;
 /** Ô vân mặt nhựa, mét — bằng `ROAD_WIDTH` của map chuẩn. */
 export const CITY_ROAD_TILE_M = ROAD_WIDTH;

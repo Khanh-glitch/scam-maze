@@ -11,6 +11,15 @@ export interface Vec2 {
   z: number;
 }
 
+/** Static XZ obstacle used by the shared traffic forecast (building, median, or pole bounds). */
+export interface StaticTrafficObstacle {
+  id: string;
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+
 export interface SplineSample {
   x: number;
   z: number;

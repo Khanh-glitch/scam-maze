@@ -111,6 +111,8 @@ export interface CityProp {
   x: number;
   z: number;
   rot: number;
+  /** Road a curb-side prop was placed against; courtyard props have no street owner. */
+  streetId?: string;
 }
 
 export interface CityAnchor {
@@ -267,6 +269,44 @@ const pick = <T>(random: () => number, list: readonly T[]): T => list[Math.floor
 const between = (random: () => number, lo: number, hi: number): number => lo + random() * (hi - lo);
 const rectArea = (r: CityRect) => Math.max(0, r.x1 - r.x0) * Math.max(0, r.z1 - r.z0);
 const overlaps = (a: CityRect, b: CityRect) => Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.z1, b.z1) > Math.max(a.z0, b.z0);
+
+/** Exact intersection between an axis-aligned building footprint and the rendered asphalt of a street. */
+export function rectIntersectsStreetAsphalt(rect: CityRect, street: CityStreet): boolean {
+  const cx = (rect.x0 + rect.x1) / 2;
+  const cz = (rect.z0 + rect.z1) / 2;
+  const hx = (rect.x1 - rect.x0) / 2;
+  const hz = (rect.z1 - rect.z0) / 2;
+
+  for (let i = 1; i < street.points.length; i += 1) {
+    const [ax, az] = street.points[i - 1];
+    const [bx, bz] = street.points[i];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const length = Math.hypot(dx, dz);
+    if (length < 1e-6) continue;
+
+    const tx = dx / length;
+    const tz = dz / length;
+    const nx = -tz;
+    const nz = tx;
+    const roadX = (ax + bx) / 2;
+    const roadZ = (az + bz) / 2;
+    // cityMesh extends each asphalt span by 0.15 m at its ends to close seams.
+    const roadHalfLength = length / 2 + 0.15;
+    const roadHalfWidth = street.widthM / 2;
+    const separated = (axisX: number, axisZ: number) => {
+      const rectRadius = hx * Math.abs(axisX) + hz * Math.abs(axisZ);
+      const roadRadius =
+        roadHalfLength * Math.abs(tx * axisX + tz * axisZ) +
+        roadHalfWidth * Math.abs(nx * axisX + nz * axisZ);
+      const centerDistance = Math.abs((cx - roadX) * axisX + (cz - roadZ) * axisZ);
+      return centerDistance > rectRadius + roadRadius + 1e-6;
+    };
+
+    if (![separated(1, 0), separated(0, 1), separated(tx, tz), separated(nx, nz)].some(Boolean)) return true;
+  }
+  return false;
+}
 const inflate = (r: CityRect, m: number): CityRect => ({ x0: r.x0 - m, x1: r.x1 + m, z0: r.z0 - m, z1: r.z1 + m });
 
 // --- local metre projection for real anchors ------------------------------------------------------
@@ -386,10 +426,13 @@ export interface CityGenOptions {
    * khi cần thành phố thuần thủ tục (đo đạc, hoặc `?real=0` lúc chạy).
    */
   realWorld?: boolean;
+  /** Actual non-walkable solids from the hand-built runtime; procedural structures must not cover them. */
+  protectedSolidRects?: readonly CityRect[];
 }
 
 export function generateCity(seedOverride?: string, options: CityGenOptions = {}): City {
   const realWorldOn = options.realWorld !== false;
+  const protectedSolidRects = options.protectedSolidRects ?? [];
   const random = rng(seedOverride ?? PLAN.seed);
   const frame: CityRect = PLAN.frame;
   const compression = PLAN.compression;
@@ -839,10 +882,20 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
   let poiSeq = 0;
 
   // Bất biến: không hai toà chồng nhau (xem chú thích ở `fits`).
+  const coreReservations: CityRect[] = [
+    { x0: core.x0 - 1, x1: core.x1 + 1, z0: core.z0 - 1, z1: core.z1 + 1 },
+    { x0: core.x + coreBack.bx0 - 1, x1: core.x + coreBack.bx1 + 1, z0: core.z + coreBack.bz0, z1: core.z + coreBack.bz1 + 1 },
+  ];
   const occCell = 12;
   const occ = new Map<string, CityRect[]>();
   const occKey = (i: number, j: number) => `${i}:${j}`;
   const fits = (r: CityRect) => {
+    // Anchor placement may clear nearby generated lots, but it must never clear the attached
+    // neighborhood's reserved footprint from the spatial index and grow a tower/market through it.
+    if (
+      coreReservations.some((reserved) => overlaps(r, reserved)) ||
+      protectedSolidRects.some((solid) => overlaps(r, solid))
+    ) return false;
     const i0 = Math.floor(r.x0 / occCell);
     const i1 = Math.floor(r.x1 / occCell);
     const j0 = Math.floor(r.z0 / occCell);
@@ -869,8 +922,7 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
       }
     }
   };
-  occupy({ x0: core.x0 - 1, x1: core.x1 + 1, z0: core.z0 - 1, z1: core.z1 + 1 });
-  occupy({ x0: core.x + coreBack.bx0 - 1, x1: core.x + coreBack.bx1 + 1, z0: core.z + coreBack.bz0, z1: core.z + coreBack.bz1 + 1 });
+  for (const reservation of coreReservations) occupy(reservation);
   let rejectedOverlap = 0;
   let rejectedWater = 0;
   let hemSkipped = 0;
@@ -890,9 +942,15 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
       rejectedOverlap += 1;
       return null;
     }
-    // Bất biến: không toà nào đè lên lòng đường. Đây là lỗi từng làm 88/110 hẻm bị chặn giữa.
+    // Raster 1 m is a fast first pass, not an exact clearance proof: sub-cell edge overlap can
+    // otherwise let a building footprint protrude into the rendered asphalt by half a metre.
     const owners: string[] = [];
-    if (!b.walkable && b.anchor !== "room" && onRoad(b, owners)) {
+    const rasterRoadHit = !b.walkable && onRoad(b, owners);
+    const exactRoadHit = !b.walkable && !rasterRoadHit
+      ? streets.find((street) => rectIntersectsStreetAsphalt(b, street))
+      : undefined;
+    if (rasterRoadHit || exactRoadHit) {
+      if (exactRoadHit) owners.push(`${exactRoadHit.name}/${exactRoadHit.klass}/w${exactRoadHit.widthM.toFixed(0)}`);
       rejectedRoad += 1;
       if (rejectedRoadSamples.length < 10) rejectedRoadSamples.push(`${b.kind}/${b.on}${b.anchor ? "/" + b.anchor : ""} ${b.x0.toFixed(0)},${b.z0.toFixed(0)} ${(b.x1 - b.x0).toFixed(0)}x${(b.z1 - b.z0).toFixed(0)} street=${b.street ?? "-"} ⟵ ${[...new Set(owners)].slice(0, 3).join(" | ")}`);
       return null;
@@ -1303,7 +1361,13 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
       buildings.splice(i, 1);
     }
     for (const [k, list] of occ) {
-      const keep = list.filter((r) => !overlaps(r, rect));
+      // Any building kept in `buildings` must also stay in the spatial occupancy index. Anchors
+      // survive every cleanup; `keepStreetWall` additionally preserves the frontage rows around parks.
+      // Dropping either reservation leaves its visible mesh behind while later footprints grow through it.
+      const keep = list.filter((r) => {
+        const building = r as CityBuilding;
+        return coreReservations.includes(r) || Boolean(building.anchor) || (keepStreetWall && building.on === "street") || !overlaps(r, rect);
+      });
       if (keep.length) occ.set(k, keep);
       else occ.delete(k);
     }
@@ -1333,9 +1397,11 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
         if (grown.x0 < frame.x0 + 2 || grown.x1 > frame.x1 - 2 || grown.z0 < frame.z0 + 2 || grown.z1 > frame.z1 - 2) continue;
         if (onRoad(grown)) continue;
         if (water.some((wt) => overlaps(grown, wt))) continue;
+        if (coreReservations.some((reserved) => overlaps(grown, reserved))) continue;
+        if (protectedSolidRects.some((solid) => overlaps(grown, solid))) continue;
         // Nhà dân thì dọn được (nhà của mình mọc lên chỗ 2–3 căn cũ), nhưng không được đè lên
         // mốc thật khác: Landmark, chợ, công viên là thứ không thể dời.
-        if (buildings.some((b) => overlaps(b, grown) && (b.anchor || b.on === "anchor"))) continue;
+        if (buildings.some((b) => overlaps(b, grown) && (b.anchor || b.on === "anchor" || b.on === "street"))) continue;
         return cand;
       }
     }
@@ -1375,11 +1441,31 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
         .map((k) => ({ x0: Math.max(parkRect.x0, k.x0), x1: Math.min(parkRect.x1, k.x1), z0: Math.max(parkRect.z0, k.z0), z1: Math.min(parkRect.z1, k.z1) }))
         .filter((q) => q.x1 - q.x0 > 6 && q.z1 - q.z0 > 6);
       const pieces = parts.length ? parts : [parkRect];
+      let parkPiecesPlaced = 0;
       for (const piece of pieces) {
         clearArea(inflate(piece, 2), true);
-        addBuilding({ district: ward, ...piece, floors: 0, heightM: 0.25, kind: "park", facing: "n", on: "anchor", anchor: anchor.id, walkable: true });
+        // Keep the perimeter buildings, but do not lay a walkable park plane over their footprints.
+        // Subtract those preserved frontage/anchor reservations into clear rectangular patches, then
+        // pass every patch through addBuilding so the regular occupancy index remains authoritative.
+        const obstacles = [
+          ...buildings.filter((building) => Boolean(building.anchor) || building.on === "street"),
+          ...coreReservations,
+          ...protectedSolidRects,
+        ];
+        let available = [piece];
+        for (const obstacle of obstacles) {
+          if (!available.some((patch) => overlaps(patch, obstacle))) continue;
+          available = available.flatMap((patch) => subtractRect(patch, obstacle));
+          if (!available.length) break;
+        }
+        for (const patch of available) {
+          if (patch.x1 - patch.x0 < 6 || patch.z1 - patch.z0 < 6) continue;
+          if (addBuilding({ district: ward, ...patch, floors: 0, heightM: 0.25, kind: "park", facing: "n", on: "anchor", anchor: anchor.id, walkable: true })) {
+            parkPiecesPlaced += 1;
+          }
+        }
       }
-      if (pieces.length) anchorsPlaced += 1;
+      if (parkPiecesPlaced) anchorsPlaced += 1;
       else anchorsMissing.push(`park ${anchor.id}`);
       pois.push({ id: `poi-${poiSeq++}`, name: anchor.name, kind: "park", x: anchor.x, z: anchor.z, district: ward, tier: "venue", story: "chỗ gặp kín", anchor: anchor.id });
       continue;
@@ -1423,7 +1509,12 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
         const src: CityRect = { x0: cx0 - w0 / 2, x1: cx0 + w0 / 2, z0: cz0 - d0 / 2, z1: cz0 + d0 / 2 };
         const parts = blocks
           .map((k) => ({ x0: Math.max(src.x0, k.x0), x1: Math.min(src.x1, k.x1), z0: Math.max(src.z0, k.z0), z1: Math.min(src.z1, k.z1) }))
-          .filter((q) => q.x1 - q.x0 > 7 && q.z1 - q.z0 > 7 && !onRoad(inflate(q, 1)));
+          .filter((q) => {
+            if (q.x1 - q.x0 <= 7 || q.z1 - q.z0 <= 7 || onRoad(inflate(q, 1))) return false;
+            const clearance = inflate(q, 1.6);
+            return !coreReservations.some((reserved) => overlaps(clearance, reserved)) &&
+              !protectedSolidRects.some((solid) => overlaps(clearance, solid));
+          });
         // Không mảng nào rời lòng đường (chợ nằm trọn trong một khối) thì trượt cả hình chữ nhật
         // ra ô trống gần nhất, đừng bỏ chợ.
         const pieces = parts.length ? parts : [offRoad(src)];
@@ -1782,45 +1873,218 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
   // --- 6. Vật thể vỉa hè + sân chung -----------------------------------------------------------
   const props: CityProp[] = [];
   const buildingGrid = buildRectIndex(buildings, 24);
-  // Vật thể vỉa hè KHÔNG được rơi vào khu phố gốc: chỗ đó đã có đồ thật của map gốc (cây, ghế,
-  // bồn rác chim cánh cụt, xe dựng, giỏ hàng). Trước khi chặn, thùng/cọc của thành phố đứng giữa
-  // lòng đường khu phố thành mấy khối xám lơ lửng.
-  const inCore = (x: number, z: number) =>
-    (Math.abs(x - core.x) < 72 && Math.abs(z - core.z) < 28) ||
-    (x > core.x + coreBack.bx0 && x < core.x + coreBack.bx1 && z > core.z + coreBack.bz0 && z < core.z + coreBack.bz1);
-  const freeSpot = (x: number, z: number) => !inWater(x, z) && !buildingGrid.some(x, z) && !inCore(x, z) && x > frame.x0 && x < frame.x1 && z > frame.z0 && z < frame.z1;
+  const waterGrid = buildRectIndex(water, 24);
+  // Ground-contact footprint radius; tree canopies and lamp arms may overhang but their bases must stay off asphalt.
+  const PROP_GROUND_RADIUS: Record<CityPropKind, number> = {
+    tree: 0.16,
+    lamp: 0.24,
+    bin: 0.45,
+    moto: 1.17,
+    stall: 0.95,
+    sign: 0.45,
+    cone: 0.26,
+    hoarding: 1.72,
+    tank: 0.7,
+    clothes: 0.8,
+    shrine: 0.46,
+  };
+  const PROP_GRID_CELL = 8;
+  const placedProps = new Map<string, CityProp[]>();
+  const propCellKey = (x: number, z: number) => `${x}:${z}`;
+  const propCellRange = (rect: CityRect) => ({
+    x0: Math.floor(rect.x0 / PROP_GRID_CELL),
+    x1: Math.floor(rect.x1 / PROP_GRID_CELL),
+    z0: Math.floor(rect.z0 / PROP_GRID_CELL),
+    z1: Math.floor(rect.z1 / PROP_GRID_CELL),
+  });
+  const coreAreas: CityRect[] = [
+    { x0: core.x - 72, x1: core.x + 72, z0: core.z - 28, z1: core.z + 28 },
+    { x0: core.x + coreBack.bx0, x1: core.x + coreBack.bx1, z0: core.z + coreBack.bz0, z1: core.z + coreBack.bz1 },
+  ];
+  const rectIndexOverlaps = (index: RectIndex, rect: CityRect) => {
+    const x0 = Math.floor(rect.x0 / index.cell);
+    const x1 = Math.floor(rect.x1 / index.cell);
+    const z0 = Math.floor(rect.z0 / index.cell);
+    const z1 = Math.floor(rect.z1 / index.cell);
+    const seen = new Set<CityRect>();
+    for (let ix = x0; ix <= x1; ix += 1) {
+      for (let iz = z0; iz <= z1; iz += 1) {
+        for (const candidate of index.map.get(`${ix}:${iz}`) ?? []) {
+          if (seen.has(candidate)) continue;
+          seen.add(candidate);
+          if (overlaps(rect, candidate)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const propBounds = (kind: CityPropKind, x: number, z: number, rot: number): CityRect => {
+    if (kind === "moto") {
+      // The rendered scooter is 0.8 m wide × 1.9 m long; its long local-Z axis follows `rot`.
+      const fx = Math.sin(rot);
+      const fz = Math.cos(rot);
+      const rx = Math.cos(rot);
+      const rz = -Math.sin(rot);
+      const halfLength = 0.95 + 0.12;
+      const halfWidth = 0.4 + 0.12;
+      const hx = Math.abs(fx) * halfLength + Math.abs(rx) * halfWidth;
+      const hz = Math.abs(fz) * halfLength + Math.abs(rz) * halfWidth;
+      return { x0: x - hx, x1: x + hx, z0: z - hz, z1: z + hz };
+    }
+    const radius = PROP_GROUND_RADIUS[kind];
+    return { x0: x - radius, x1: x + radius, z0: z - radius, z1: z + radius };
+  };
+  const pointSegmentDistance = (x: number, z: number, ax: number, az: number, bx: number, bz: number) => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const lengthSq = dx * dx + dz * dz;
+    const t = lengthSq > 1e-9 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lengthSq)) : 0;
+    return Math.hypot(x - ax - dx * t, z - az - dz * t);
+  };
+  const propTouchesStreet = (kind: CityPropKind, x: number, z: number, rot: number, street: CityStreet) => {
+    if (kind !== "moto") {
+      const radius = PROP_GROUND_RADIUS[kind];
+      for (let i = 1; i < street.points.length; i += 1) {
+        const [ax, az] = street.points[i - 1];
+        const [bx, bz] = street.points[i];
+        if (pointSegmentDistance(x, z, ax, az, bx, bz) < street.widthM / 2 + radius + 0.15) return true;
+      }
+      return false;
+    }
 
+    const bikeForward = { x: Math.sin(rot), z: Math.cos(rot) };
+    const bikeSide = { x: Math.cos(rot), z: -Math.sin(rot) };
+    for (let i = 1; i < street.points.length; i += 1) {
+      const [ax, az] = street.points[i - 1];
+      const [bx, bz] = street.points[i];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const length = Math.hypot(dx, dz);
+      if (length < 1e-6) continue;
+      const roadForward = { x: dx / length, z: dz / length };
+      const roadSide = { x: -roadForward.z, z: roadForward.x };
+      const centerX = (ax + bx) / 2;
+      const centerZ = (az + bz) / 2;
+      const roadHalfLength = length / 2 + 0.15;
+      const roadHalfWidth = street.widthM / 2;
+      const separated = [bikeForward, bikeSide, roadForward, roadSide].some((axis) => {
+        const bikeRadius = (0.95 + 0.12) * Math.abs(axis.x * bikeForward.x + axis.z * bikeForward.z)
+          + (0.4 + 0.12) * Math.abs(axis.x * bikeSide.x + axis.z * bikeSide.z);
+        const roadRadius = roadHalfLength * Math.abs(axis.x * roadForward.x + axis.z * roadForward.z)
+          + roadHalfWidth * Math.abs(axis.x * roadSide.x + axis.z * roadSide.z);
+        const distance = Math.abs((x - centerX) * axis.x + (z - centerZ) * axis.z);
+        return distance >= bikeRadius + roadRadius;
+      });
+      if (!separated) return true;
+    }
+    return false;
+  };
+  const placedPropCollision = (kind: CityPropKind, x: number, z: number) => {
+    const radius = PROP_GROUND_RADIUS[kind];
+    const range = propCellRange({ x0: x - radius, x1: x + radius, z0: z - radius, z1: z + radius });
+    const seen = new Set<CityProp>();
+    for (let ix = range.x0; ix <= range.x1; ix += 1) {
+      for (let iz = range.z0; iz <= range.z1; iz += 1) {
+        for (const other of placedProps.get(propCellKey(ix, iz)) ?? []) {
+          if (seen.has(other)) continue;
+          seen.add(other);
+          if (Math.hypot(other.x - x, other.z - z) < radius + PROP_GROUND_RADIUS[other.kind] + 0.12) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const registerProp = (prop: CityProp) => {
+    const radius = PROP_GROUND_RADIUS[prop.kind];
+    const range = propCellRange({ x0: prop.x - radius, x1: prop.x + radius, z0: prop.z - radius, z1: prop.z + radius });
+    for (let ix = range.x0; ix <= range.x1; ix += 1) {
+      for (let iz = range.z0; iz <= range.z1; iz += 1) {
+        const key = propCellKey(ix, iz);
+        const list = placedProps.get(key);
+        if (list) list.push(prop);
+        else placedProps.set(key, [prop]);
+      }
+    }
+  };
+  const tryPlaceProp = (kind: CityPropKind, x: number, z: number, rot: number, streetId?: string): boolean => {
+    const bounds = propBounds(kind, x, z, rot);
+    if (
+      bounds.x0 <= frame.x0 || bounds.x1 >= frame.x1 || bounds.z0 <= frame.z0 || bounds.z1 >= frame.z1 ||
+      rectIndexOverlaps(buildingGrid, bounds) || rectIndexOverlaps(waterGrid, bounds) ||
+      coreAreas.some((area) => overlaps(bounds, area)) ||
+      inRealWorld(x, z, REAL_WORLD_BUILD_MARGIN_M + PROP_GROUND_RADIUS[kind]) ||
+      streets.some((street) => propTouchesStreet(kind, x, z, rot, street)) ||
+      placedPropCollision(kind, x, z)
+    ) return false;
+    const prop: CityProp = { kind, x, z, rot, ...(streetId ? { streetId } : {}) };
+    props.push(prop);
+    registerProp(prop);
+    return true;
+  };
+
+  // Place each roadside prop on the selected pavement side. `side` is applied only to the normal;
+  // it must not also subtract from the distance-to-road (the old sign bug pulled half the props onto asphalt).
   for (const street of streets) {
-    const [ax, az] = street.points[0];
-    const [bx, bz] = street.points[street.points.length - 1];
-    const length = Math.hypot(bx - ax, bz - az);
-    if (length < 8) continue;
-    const ux = (bx - ax) / length;
-    const uz = (bz - az) / length;
     const step = street.klass === "alley" ? 4.2 : 3.25;
-    for (let t = 5; t < length - 3; t += step * between(random, 0.8, 1.2)) {
-      const side = random() < 0.5 ? -1 : 1;
-      const off = street.widthM / 2 + between(random, 0.3, 1.5) * side;
-      const x = ax + ux * t - uz * off;
-      const z = az + uz * t + ux * off;
-      if (!freeSpot(x, z)) continue;
-      const roll = random();
-      const kind: CityPropKind =
-        street.klass === "alley"
-          ? roll < 0.28 ? "moto" : roll < 0.58 ? "clothes" : roll < 0.74 ? "bin" : roll < 0.88 ? "lamp" : "tank"
-          : roll < 0.24 ? "tree" : roll < 0.52 ? "moto" : roll < 0.68 ? "lamp" : roll < 0.8 ? "bin" : roll < 0.9 ? "sign" : "stall";
-      props.push({ kind, x, z, rot: random() * Math.PI * 2 });
+    for (let segment = 1; segment < street.points.length; segment += 1) {
+      const [ax, az] = street.points[segment - 1];
+      const [bx, bz] = street.points[segment];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const length = Math.hypot(dx, dz);
+      if (length < 8) continue;
+      const ux = dx / length;
+      const uz = dz / length;
+      for (let t = 5; t < length - 3; t += step * between(random, 0.8, 1.2)) {
+        const preferredSide = random() < 0.5 ? -1 : 1;
+        const preferredExtra = between(random, 0.3, 1.5);
+        const roll = random();
+        const kind: CityPropKind =
+          street.klass === "alley"
+            ? roll < 0.28 ? "moto" : roll < 0.58 ? "clothes" : roll < 0.74 ? "bin" : roll < 0.88 ? "lamp" : "tank"
+            : roll < 0.24 ? "tree" : roll < 0.52 ? "moto" : roll < 0.68 ? "lamp" : roll < 0.8 ? "bin" : roll < 0.9 ? "sign" : "stall";
+        // Keep the existing random draw for every non-bike prop so the seeded layout after this
+        // placement stays stable. Lamps store the direction from their pole back toward the road.
+        const randomRot = kind === "moto" ? 0 : random() * Math.PI * 2;
+        const requiredExtra = kind === "moto" ? 0.52 : PROP_GROUND_RADIUS[kind] + 0.15;
+        const offsets = [...new Set([
+          Math.max(preferredExtra, requiredExtra),
+          requiredExtra,
+          requiredExtra + 0.35,
+          requiredExtra + 0.7,
+        ])];
+        let placed = false;
+        for (const side of [preferredSide, -preferredSide] as const) {
+          for (const extra of offsets) {
+            const offset = street.widthM / 2 + extra;
+            const x = ax + ux * t - uz * offset * side;
+            const z = az + uz * t + ux * offset * side;
+            const rot = kind === "moto"
+              ? Math.atan2(ux, uz)
+              : kind === "lamp"
+                ? Math.atan2(uz * side, -ux * side)
+                : randomRot;
+            if (!tryPlaceProp(kind, x, z, rot, street.id)) continue;
+            placed = true;
+            break;
+          }
+          if (placed) break;
+        }
+      }
     }
   }
+
   for (const court of courtRects) {
     const area = rectArea(court);
     const count = Math.max(2, Math.round(area / 22));
     for (let i = 0; i < count; i += 1) {
-      const x = between(random, court.x0 + 0.8, court.x1 - 0.8);
-      const z = between(random, court.z0 + 0.8, court.z1 - 0.8);
-      if (!freeSpot(x, z)) continue;
       const roll = random();
-      props.push({ kind: roll < 0.3 ? "clothes" : roll < 0.5 ? "tank" : roll < 0.66 ? "tree" : roll < 0.8 ? "shrine" : "bin", x, z, rot: random() * Math.PI * 2 });
+      const kind: CityPropKind = roll < 0.3 ? "clothes" : roll < 0.5 ? "tank" : roll < 0.66 ? "tree" : roll < 0.8 ? "shrine" : "bin";
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const x = between(random, court.x0 + 0.8, court.x1 - 0.8);
+        const z = between(random, court.z0 + 0.8, court.z1 - 0.8);
+        if (tryPlaceProp(kind, x, z, random() * Math.PI * 2)) break;
+      }
     }
   }
   // Công trường metro Hoà Hưng: rào tôn quanh chu vi, còn cẩu/thép để lớp 3D.
@@ -1828,14 +2092,16 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
     const half = anchor.footprintM / 2;
     const zHalf = half * 0.62;
     for (let x = anchor.x - half; x <= anchor.x + half; x += 3) {
-      props.push({ kind: "hoarding", x, z: anchor.z - zHalf - 1, rot: 0 });
-      props.push({ kind: "hoarding", x, z: anchor.z + zHalf + 1, rot: Math.PI });
+      tryPlaceProp("hoarding", x, anchor.z - zHalf - 1, 0);
+      tryPlaceProp("hoarding", x, anchor.z + zHalf + 1, Math.PI);
     }
     for (let z = anchor.z - zHalf; z <= anchor.z + zHalf; z += 3) {
-      props.push({ kind: "hoarding", x: anchor.x - half - 1, z, rot: Math.PI / 2 });
-      props.push({ kind: "hoarding", x: anchor.x + half + 1, z, rot: Math.PI / 2 });
+      tryPlaceProp("hoarding", anchor.x - half - 1, z, Math.PI / 2);
+      tryPlaceProp("hoarding", anchor.x + half + 1, z, Math.PI / 2);
     }
-    for (let i = 0; i < 6; i += 1) props.push({ kind: "cone", x: between(random, anchor.x - half, anchor.x + half), z: anchor.z + zHalf + 2.2, rot: 0 });
+    for (let i = 0; i < 6; i += 1) {
+      tryPlaceProp("cone", between(random, anchor.x - half, anchor.x + half), anchor.z + zHalf + 2.2, 0);
+    }
   }
 
   // --- 7. Đo bằng raster -----------------------------------------------------------------------
@@ -1938,6 +2204,18 @@ export function generateCity(seedOverride?: string, options: CityGenOptions = {}
 
 function intersectRect(a: CityRect, b: CityRect): CityRect {
   return { x0: Math.max(a.x0, b.x0), x1: Math.min(a.x1, b.x1), z0: Math.max(a.z0, b.z0), z1: Math.min(a.z1, b.z1) };
+}
+
+/** Subtract one occupied rectangle into non-overlapping axis-aligned slabs. */
+function subtractRect(rect: CityRect, obstacle: CityRect): CityRect[] {
+  if (!overlaps(rect, obstacle)) return [rect];
+  const hit = intersectRect(rect, obstacle);
+  return [
+    { x0: rect.x0, x1: rect.x1, z0: rect.z0, z1: hit.z0 },
+    { x0: rect.x0, x1: rect.x1, z0: hit.z1, z1: rect.z1 },
+    { x0: rect.x0, x1: hit.x0, z0: hit.z0, z1: hit.z1 },
+    { x0: hit.x1, x1: rect.x1, z0: hit.z0, z1: hit.z1 },
+  ].filter((part) => part.x1 - part.x0 > 1e-3 && part.z1 - part.z0 > 1e-3);
 }
 
 /** Lưới 1 m: 0 = đi được, 1 = toà nhà, 2 = nước. */

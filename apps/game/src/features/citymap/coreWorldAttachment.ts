@@ -12,7 +12,7 @@ export interface CoreWorldAttachment {
   dispose(): void;
 }
 
-export function createCoreWorldAttachment(scene: THREE.Scene): CoreWorldAttachment {
+export function createCoreWorldAttachment(parent: THREE.Object3D): CoreWorldAttachment {
   let root: THREE.Group | null = null;
   let world: CoreWorld | null = null;
   let disposed = false;
@@ -22,9 +22,9 @@ export function createCoreWorldAttachment(scene: THREE.Scene): CoreWorldAttachme
       next.removeFromParent();
       return;
     }
-    if (root && root !== next && root.parent === scene) scene.remove(root);
+    if (root && root !== next && root.parent === parent) parent.remove(root);
     root = next;
-    if (root.parent !== scene) scene.add(root);
+    if (root.parent !== parent) parent.add(root);
   };
 
   return {

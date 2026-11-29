@@ -1,7 +1,7 @@
 import { VN_TRAFFIC_TUNING } from "./driverModels";
 import type { SaigonRoadGraph } from "./roadGraph";
 import { sampleEdge, sampleTurn } from "./roadGraph";
-import type { OBB2D, PedestrianObstacle, PlayerCollisionResult, VehicleAgent } from "./types";
+import type { OBB2D, PedestrianObstacle, PlayerCollisionResult, StaticTrafficObstacle, VehicleAgent } from "./types";
 
 const CELL_SIZE = 8;
 
@@ -141,7 +141,7 @@ export interface HazardForecast {
   /** Acceleration of hazard if it's a vehicle (m/s^2) */
   hazardAccel: number;
   /** What caused the hazard */
-  kind: "none" | "vehicle" | "player" | "pedestrian";
+  kind: "none" | "vehicle" | "player" | "pedestrian" | "static";
   /** True when player is directly blocking this vehicle */
   blockedByPlayer: boolean;
 }
@@ -152,6 +152,39 @@ export interface HazardForecast {
 export class TrafficCollisionSystem {
   private readonly grid = new Map<number, VehicleAgent[]>();
   private readonly obbs = new Map<string, OBB2D>();
+  private readonly staticGrid = new Map<number, StaticTrafficObstacle[]>();
+  private readonly largeStaticObstacles: StaticTrafficObstacle[] = [];
+
+  /** Replace the city's static forecast geometry without rebuilding it on every traffic step. */
+  setStaticObstacles(obstacles: readonly StaticTrafficObstacle[]): void {
+    this.staticGrid.clear();
+    this.largeStaticObstacles.length = 0;
+    for (const obstacle of obstacles) {
+      if (
+        !obstacle.id ||
+        ![obstacle.x0, obstacle.x1, obstacle.z0, obstacle.z1].every(Number.isFinite) ||
+        obstacle.x0 >= obstacle.x1 || obstacle.z0 >= obstacle.z1
+      ) continue;
+
+      const x0 = Math.floor(obstacle.x0 / CELL_SIZE);
+      const x1 = Math.floor(obstacle.x1 / CELL_SIZE);
+      const z0 = Math.floor(obstacle.z0 / CELL_SIZE);
+      const z1 = Math.floor(obstacle.z1 / CELL_SIZE);
+      const cellCount = (x1 - x0 + 1) * (z1 - z0 + 1);
+      if (cellCount > 256) {
+        this.largeStaticObstacles.push(obstacle);
+        continue;
+      }
+      for (let ix = x0; ix <= x1; ix += 1) {
+        for (let iz = z0; iz <= z1; iz += 1) {
+          const key = cellKey(ix, iz);
+          const bucket = this.staticGrid.get(key);
+          if (bucket) bucket.push(obstacle);
+          else this.staticGrid.set(key, [obstacle]);
+        }
+      }
+    }
+  }
 
   rebuild(vehicles: readonly VehicleAgent[]) {
     this.grid.clear();
@@ -195,6 +228,30 @@ export class TrafficCollisionSystem {
           out.push(v);
         }
       }
+    }
+    return out;
+  }
+
+  private queryStaticRadius(x: number, z: number, radius: number): StaticTrafficObstacle[] {
+    const out: StaticTrafficObstacle[] = [];
+    const seen = new Set<string>();
+    const x0 = Math.floor((x - radius) / CELL_SIZE);
+    const x1 = Math.floor((x + radius) / CELL_SIZE);
+    const z0 = Math.floor((z - radius) / CELL_SIZE);
+    const z1 = Math.floor((z + radius) / CELL_SIZE);
+    for (let ix = x0; ix <= x1; ix += 1) {
+      for (let iz = z0; iz <= z1; iz += 1) {
+        for (const obstacle of this.staticGrid.get(cellKey(ix, iz)) ?? []) {
+          if (seen.has(obstacle.id)) continue;
+          seen.add(obstacle.id);
+          out.push(obstacle);
+        }
+      }
+    }
+    for (const obstacle of this.largeStaticObstacles) {
+      if (seen.has(obstacle.id)) continue;
+      seen.add(obstacle.id);
+      out.push(obstacle);
     }
     return out;
   }
@@ -331,6 +388,51 @@ export class TrafficCollisionSystem {
     // Pre-sample geodesic waypoints every ~2.2m along this vehicle's planned path (catches even 2m motorbikes!)
     const probeCount = Math.max(5, Math.min(11, Math.ceil(lookDist / 2.2)));
     const probes = this.sampleGeodesicPath(v, graph, lookDist, probeCount);
+
+    // Static buildings, medians, and poles use a separate, rarely-updated hash so every vehicle
+    // can forecast them along its actual curved route without scanning the whole city every frame.
+    const staticNearby = this.queryStaticRadius(scanCenterX, scanCenterZ, lookDist * 0.65 + 4.5);
+    for (const obstacle of staticNearby) {
+      const halfX = (obstacle.x1 - obstacle.x0) / 2;
+      const halfZ = (obstacle.z1 - obstacle.z0) / 2;
+      const obstacleObb: OBB2D = {
+        x: (obstacle.x0 + obstacle.x1) / 2,
+        z: (obstacle.z0 + obstacle.z1) / 2,
+        halfWidth: halfX,
+        halfLength: halfZ,
+        fx: 0,
+        fz: 1,
+        rx: -1,
+        rz: 0,
+      };
+      if (Math.hypot(obstacleObb.x - v.x, obstacleObb.z - v.z) > lookDist + Math.hypot(halfX, halfZ) + v.halfLength + 1) continue;
+
+      for (const probe of probes) {
+        if (probe.dist - v.halfLength >= bestGap) break;
+        const probeObb: OBB2D = {
+          x: probe.x,
+          z: probe.z,
+          halfWidth: v.halfWidth + 0.16,
+          halfLength: v.halfLength + 0.25,
+          fx: probe.tx,
+          fz: probe.tz,
+          rx: -probe.tz,
+          rz: probe.tx,
+        };
+        if (!testOBBvsOBB(probeObb, obstacleObb).hit) continue;
+
+        const obstacleAlongRadius = halfX * Math.abs(probe.tx) + halfZ * Math.abs(probe.tz);
+        const net = Math.max(-0.5, probe.dist - v.halfLength - obstacleAlongRadius - 0.35);
+        if (net < bestGap) {
+          bestGap = net;
+          bestSpeed = 0;
+          bestAccel = 0;
+          bestKind = "static";
+          blockedByPlayer = false;
+        }
+        break;
+      }
+    }
 
     for (const other of nearby) {
       if (other.id === v.id) continue;

@@ -5,12 +5,94 @@
 // và mọi toà đều biết mình mở ra đường nào. Nếu cố ý đổi hình dạng: chạy
 // `node apps/game/scripts/city-audit.ts`, rồi cập nhật `docs/product/CITY_MAP.md`.
 import { describe, expect, it } from "vitest";
-import { cellAt, generateCity, isWalkable, type City } from "./cityGen";
+import { cellAt, generateCity, isWalkable, rectIntersectsStreetAsphalt, type City, type CityStreet } from "./cityGen";
 import { rectHitsRealWorld } from "./realWorldFootprint";
 
 const city: City = generateCity();
 
 const walkableKm2 = city.metrics.walkableAreaM2 / 1e6;
+
+// Ground-contact radii match the rendered base, not tree canopies or lamp arms that may overhang.
+const PROP_GROUND_RADIUS_M: Record<string, number> = {
+  tree: 0.16,
+  lamp: 0.24,
+  bin: 0.45,
+  moto: 1.17,
+  stall: 0.95,
+  sign: 0.45,
+  cone: 0.26,
+  hoarding: 1.72,
+  tank: 0.7,
+  clothes: 0.8,
+  shrine: 0.46,
+};
+
+function pointSegmentDistance(x: number, z: number, a: [number, number], b: [number, number]): number {
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const lengthSq = dx * dx + dz * dz;
+  const t = lengthSq > 1e-9
+    ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / lengthSq))
+    : 0;
+  return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t);
+}
+
+function propIntersectsStreet(prop: City["props"][number], street: CityStreet): boolean {
+  if (prop.kind !== "moto") {
+    const radius = PROP_GROUND_RADIUS_M[prop.kind] ?? 0.7;
+    return street.points.slice(1).some((b, index) =>
+      pointSegmentDistance(prop.x, prop.z, street.points[index], b) < street.widthM / 2 + radius + 0.15,
+    );
+  }
+
+  const bikeForward = { x: Math.sin(prop.rot), z: Math.cos(prop.rot) };
+  const bikeSide = { x: Math.cos(prop.rot), z: -Math.sin(prop.rot) };
+  for (let i = 1; i < street.points.length; i += 1) {
+    const [ax, az] = street.points[i - 1];
+    const [bx, bz] = street.points[i];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const length = Math.hypot(dx, dz);
+    if (length < 1e-6) continue;
+    const roadForward = { x: dx / length, z: dz / length };
+    const roadSide = { x: -roadForward.z, z: roadForward.x };
+    const centerX = (ax + bx) / 2;
+    const centerZ = (az + bz) / 2;
+    const separated = [bikeForward, bikeSide, roadForward, roadSide].some((axis) => {
+      const bikeRadius = 1.07 * Math.abs(axis.x * bikeForward.x + axis.z * bikeForward.z)
+        + 0.52 * Math.abs(axis.x * bikeSide.x + axis.z * bikeSide.z);
+      const roadRadius = (length / 2 + 0.15) * Math.abs(axis.x * roadForward.x + axis.z * roadForward.z)
+        + street.widthM / 2 * Math.abs(axis.x * roadSide.x + axis.z * roadSide.z);
+      const distance = Math.abs((prop.x - centerX) * axis.x + (prop.z - centerZ) * axis.z);
+      return distance >= bikeRadius + roadRadius;
+    });
+    if (!separated) return true;
+  }
+  return false;
+}
+
+describe("rectIntersectsStreetAsphalt", () => {
+  const street: CityStreet = {
+    id: "sat-test",
+    name: "SAT test street",
+    klass: "street",
+    widthM: 4,
+    points: [[0, 0], [10, 0]],
+  };
+
+  it("uses full asphalt width and the mesh end-cap extension", () => {
+    expect(rectIntersectsStreetAsphalt({ x0: 4, x1: 6, z0: 1.9, z1: 2.1 }, street)).toBe(true);
+    expect(rectIntersectsStreetAsphalt({ x0: 4, x1: 6, z0: 2.01, z1: 3 }, street)).toBe(false);
+    expect(rectIntersectsStreetAsphalt({ x0: 10.1, x1: 10.2, z0: -0.5, z1: 0.5 }, street)).toBe(true);
+    expect(rectIntersectsStreetAsphalt({ x0: 10.16, x1: 10.3, z0: -0.5, z1: 0.5 }, street)).toBe(false);
+  });
+
+  it("uses each segment's own tangent for bent street polylines", () => {
+    const bent: CityStreet = { ...street, points: [[0, 0], [10, 0], [10, 10]] };
+    expect(rectIntersectsStreetAsphalt({ x0: 9.5, x1: 10.5, z0: 4, z1: 6 }, bent)).toBe(true);
+    expect(rectIntersectsStreetAsphalt({ x0: 12.1, x1: 13.1, z0: 4, z1: 6 }, bent)).toBe(false);
+  });
+});
 
 describe("generateCity", () => {
   it("tất định: cùng seed cho ra cùng thành phố", () => {
@@ -89,6 +171,19 @@ describe("generateCity", () => {
     expect(disagree / city.pois.length).toBeLessThan(0.05);
   });
 
+  it("footprint props không lấn lên asphalt, kể cả pivot không nằm trong lòng đường", () => {
+    const intrusions: string[] = [];
+    for (const prop of city.props) {
+      for (const street of city.streets) {
+        if (!propIntersectsStreet(prop, street)) continue;
+        intrusions.push(`${prop.kind}@${prop.x.toFixed(2)},${prop.z.toFixed(2)} → ${street.id}`);
+        break;
+      }
+    }
+    expect(intrusions.slice(0, 12)).toEqual([]);
+    expect(intrusions.length).toBe(0);
+  });
+
   it("lòng đường trống: không toà nào chặn tim đường", () => {
     // Bất biến mới của bản đồ: toà nhà không được đè lên lòng đường. Đo bằng cách đi dọc tim
     // từng tuyến — đúng cách `city-audit.ts` đo, nhưng ở đây là cổng chặn hồi quy.
@@ -110,6 +205,53 @@ describe("generateCity", () => {
       }
     }
     expect(blocked).toEqual([]);
+  });
+
+  it("mọi footprint nhà đặc nằm ngoài asphalt toàn bề rộng đã render", () => {
+    const bounds = city.streets.map((street) => ({
+      street,
+      x0: Math.min(...street.points.map(([x]) => x)) - street.widthM / 2 - 0.15,
+      x1: Math.max(...street.points.map(([x]) => x)) + street.widthM / 2 + 0.15,
+      z0: Math.min(...street.points.map(([, z]) => z)) - street.widthM / 2 - 0.15,
+      z1: Math.max(...street.points.map(([, z]) => z)) + street.widthM / 2 + 0.15,
+    }));
+    const intrusions: string[] = [];
+    for (const building of city.buildings) {
+      if (building.walkable) continue;
+      for (const road of bounds) {
+        if (building.x1 < road.x0 || building.x0 > road.x1 || building.z1 < road.z0 || building.z0 > road.z1) continue;
+        if (rectIntersectsStreetAsphalt(building, road.street)) {
+          intrusions.push(`${building.id} → ${road.street.id}`);
+          break;
+        }
+      }
+    }
+    expect(intrusions).toEqual([]);
+  });
+
+  it("mốc metro giữ chỗ và park không đè footprint nhà phố", () => {
+    const metro = city.buildings.find((building) => building.anchor === "metro-ben-thanh");
+    expect(metro).toBeDefined();
+    const overlapsMetro = city.buildings.filter((building) => {
+      if (building.walkable || building.id === metro?.id) return false;
+      return Math.min(building.x1, metro!.x1) > Math.max(building.x0, metro!.x0) &&
+        Math.min(building.z1, metro!.z1) > Math.max(building.z0, metro!.z0);
+    });
+    expect(overlapsMetro.map((building) => building.id)).toEqual([]);
+    expect(city.buildings.some((building) => building.kind === "park" && building.anchor === "tao-dan")).toBe(true);
+
+    const solids = city.buildings.filter((building) => !building.walkable).sort((a, b) => a.x0 - b.x0);
+    const overlaps: string[] = [];
+    for (let i = 0; i < solids.length; i += 1) {
+      const a = solids[i];
+      for (let j = i + 1; j < solids.length && solids[j].x0 < a.x1; j += 1) {
+        const b = solids[j];
+        if (Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.z1, b.z1) > Math.max(a.z0, b.z0)) {
+          overlaps.push(`${a.id} × ${b.id}`);
+        }
+      }
+    }
+    expect(overlaps).toEqual([]);
   });
 
   it("cầu Thị Nghè bắc qua kênh và đi được trên mặt cầu", () => {
@@ -153,6 +295,20 @@ describe("generateCity", () => {
     if (!city.core.streetId) return;
     const coreRect = { x0: city.core.x0, x1: city.core.x1, z0: city.core.z0, z1: city.core.z1 };
     expect(rectHitsRealWorld(coreRect, 0)).toBe(false);
+  });
+
+  it("anchor placement cannot clear the attached core neighborhood reservation", () => {
+    const reservations = [
+      { x0: city.core.x0 - 1, x1: city.core.x1 + 1, z0: city.core.z0 - 1, z1: city.core.z1 + 1 },
+      { x0: city.core.x - 13, x1: city.core.x + 31, z0: city.core.z + 26, z1: city.core.z + 59 },
+    ];
+    const intruders = city.buildings.filter((building) =>
+      reservations.some((reserved) =>
+        Math.min(building.x1, reserved.x1) > Math.max(building.x0, reserved.x0) &&
+        Math.min(building.z1, reserved.z1) > Math.max(building.z0, reserved.z0),
+      ),
+    );
+    expect(intruders.map((building) => `${building.kind}/${building.anchor ?? "-"}@${building.x0.toFixed(1)},${building.z0.toFixed(1)}`)).toEqual([]);
   });
 
   it("có đủ mốc thật để người chơi nhận ra Sài Gòn", () => {

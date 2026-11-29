@@ -381,11 +381,11 @@ export function buildRealisticPottedPlants(
  * hundreds of alpha-tested leaf-spray & pinnate palm frond cards batched into just 4 GPU draw calls!
  */
 export class SaigonBotanicalBatch {
-  private shadeTrees: { x: number; y: number; z: number; scale: number }[] = [];
+  private shadeTrees: { x: number; y: number; z: number; scale: number; leafCards: number }[] = [];
   private palms: { x: number; y: number; z: number; scale: number }[] = [];
 
-  addShadeTree(x: number, y: number, z: number, scale = 1) {
-    this.shadeTrees.push({ x, y, z, scale });
+  addShadeTree(x: number, y: number, z: number, scale = 1, leafCards = 20) {
+    this.shadeTrees.push({ x, y, z, scale, leafCards: Math.max(8, Math.min(20, Math.round(leafCards))) });
   }
 
   addRoyalPalm(x: number, y: number, z: number, scale = 1) {
@@ -397,6 +397,7 @@ export class SaigonBotanicalBatch {
     barkMat: T.Material,
     windUniforms: { uTime: { value: number }; uWind: { value: number } },
     castShadow: boolean,
+    options: { castLeafShadow?: boolean } = {},
   ) {
     const rng = seeded(202699);
     const dummy = new T.Object3D();
@@ -462,17 +463,23 @@ export class SaigonBotanicalBatch {
       });
       applyTreeWind(sprayMat, 0.14);
       const sprayGeo = createCurvedCardGeometry(2.15, 2.35);
-      const cardsPerTree = 20;
-      const canopyInst = new T.InstancedMesh(sprayGeo, sprayMat, this.shadeTrees.length * cardsPerTree);
-      canopyInst.castShadow = castShadow;
+      const totalCards = this.shadeTrees.reduce((sum, tree) => sum + tree.leafCards, 0);
+      const canopyInst = new T.InstancedMesh(sprayGeo, sprayMat, totalCards);
+      canopyInst.castShadow = options.castLeafShadow ?? castShadow;
       canopyInst.receiveShadow = true;
 
       let ci = 0;
       dummy.rotation.order = "YXZ";
       for (const t of this.shadeTrees) {
+        const cardsPerTree = t.leafCards;
+        const lowerCount = Math.max(1, Math.round(cardsPerTree * 0.5));
+        const middleCount = Math.max(1, Math.round(cardsPerTree * 0.3));
+        const upperCount = Math.max(1, cardsPerTree - lowerCount - middleCount);
         for (let k = 0; k < cardsPerTree; k++) {
-          const tier = k < 10 ? 0 : k < 16 ? 1 : 2;
-          const ang = (k / (tier === 0 ? 10 : tier === 1 ? 6 : 4)) * Math.PI * 2 + rng() * 0.55;
+          const tier = k < lowerCount ? 0 : k < lowerCount + middleCount ? 1 : 2;
+          const tierStart = tier === 0 ? 0 : tier === 1 ? lowerCount : lowerCount + middleCount;
+          const tierCount = tier === 0 ? lowerCount : tier === 1 ? middleCount : upperCount;
+          const ang = ((k - tierStart) / tierCount) * Math.PI * 2 + rng() * 0.55;
           const rad = (tier === 0 ? 1.15 : tier === 1 ? 0.72 : 0.28) * t.scale;
           const yOff = (tier === 0 ? 3.85 : tier === 1 ? 4.65 : 5.25) * t.scale;
           const tilt = tier === 0 ? 0.68 : tier === 1 ? 0.42 : 0.18;
