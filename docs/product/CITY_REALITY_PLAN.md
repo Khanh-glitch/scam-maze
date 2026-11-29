@@ -1,6 +1,6 @@
 # KẾ HOẠCH — làm thành phố "đúng như thật", không còn hình nhân tạo
 
-Cập nhật: 2026-11-28 · nhánh `arena/3d9c58b4-scam-maze` · trạng thái: **xong L1–L7** (bảng số đo ở §5)
+Cập nhật: 2026-11-28 · nhánh `arena/3d9c58b4-scam-maze` · trạng thái: **xong L1–L12** (bảng số đo ở §5)
 
 ## 0. Triết lí làm việc (bắt buộc, áp cho mọi bước)
 
@@ -26,6 +26,10 @@ Cập nhật: 2026-11-28 · nhánh `arena/3d9c58b4-scam-maze` · trạng thái: 
 | L5 | xe dừng đèn đỏ vô lí | `TrafficSignalController` không có `IntersectionSpec` cho ngã tư mới ⇒ `getAxisState` trả green 99; hoặc stop line = đầu cạnh nằm giữa ngã tư |
 | L6 | tuyến đường ngổn ngang, thiếu nguyên tắc | sinh tuyến bằng chọn ngẫu nhiên 24 tuyến trong 139, không phân cấp (đại lộ/phố/hẻm), không khớp lưới |
 | L7 | NPC dùng "đồ giả" | cần kiểm: NPC nào là model thật, NPC nào là hình khối tự dựng |
+| L8 | nhà xây **lấn/trên** đường ở khu LTT (nặng hơn lần trước) | mạng giao thông thành phố là **chùm rời** nên không có gì canh mép đường; hoặc phép đo cũ chỉ nhìn `cityGen` mà không nhìn hình học LTT |
+| L9 | người đi bộ **không có rig** | danh sách model trộn hai họ xương (UE 53 xương + Mixamo 64 xương); `streetClips` chỉ nhận họ UE nên cả họ Mixamo — kèm nguồn clip — nhận clip rỗng và chạy ở tư thế bind |
+| L10 | Bus 06 ra khỏi cổng LTT là **hết đường** | `cityBus` không thấy đoạn nối cổng; và đường đi ngắn nhất chỉ cần 1 làn nên "vòng qua thành phố" thực ra chạm mép lưới |
+| L11 | cột đèn đặt sai vị trí (thành phố thủ tục) | `validateApproach` của engine có sẵn nhưng **chưa từng** được chạy cho thành phố thủ tục |
 
 ## 2. Thứ tự bước (mỗi bước commit riêng, mỗi bước phải có ảnh + số)
 
@@ -83,10 +87,34 @@ Nguyên tắc rút ra sau khi sửa đủ bảy lỗi — mỗi dòng là một 
 6. **Đồ giả phải định nghĩa được.** Đồ vỉa hè là "giả" khi có file GLB thật trong repo mà không dùng
    (xe máy = hộp, thùng rác = trụ tròn): 24/9 012 chỗ. Cột đèn và cọc tiêu bằng hình khối **không**
    phải đồ giả — bịa GLB cho chúng mới là làm sai.
-7. **Nghiên cứu nằm trong code trước, ngoài code sau.** Cả bảy lỗi đều tìm ra bằng cách đọc chính
+7. **Một điểm vật lý phải có MỘT id.** Id đầu tuyến đánh theo *chỉ số tuyến* (`CTYEND_1_W`) trong
+   khi chỗ cắt tuyến–tuyến đánh theo *cặp tuyến* (`CTYJ_p_q`): cùng một ngã tư nhận hai id ⇒ `position`
+   gộp hai ngã tư khác nhau và tách một ngã tư thật làm hai ⇒ mạng là **chùm rời**, REACH 2/70. Đánh
+   id theo **toạ độ** (`round(x/4)_round(z/4)`) là hết. Hệ quả kéo theo: BFS "chọn nguồn gần gốc toạ độ
+   nhất" rơi vào **đảo cô lập** — phải chọn nguồn trong **thành phần liên thông đông nhất**.
+8. **Test ghim id sinh tự động là test sẽ đỏ oan.** `signalPhase.test.ts` ghim `CTYJ_1_8`; lưới đổi
+   một chút là id biến mất và test báo lỗi ở chỗ không có lỗi. Chọn đối tượng theo **tính chất** (ngã
+   tư nào có đủ cả nhánh bắc–nam và đông–tây), không theo tên.
+9. **Hai họ xương trong một danh sách = một nửa NPC không có rig, và không có gì báo.** `retargetClip`
+   ném ở `bones.get("pelvis")!` khi rig đích là Mixamo; cú ném bị `catch` nuốt nên triệu chứng duy
+   nhất là "NPC trượt trên hè ở tư thế bind". Nhận rig bằng **xương thật** (`rigFamilyOf`), không bằng
+   tên file, không bằng một cái tên xương.
+10. **Đo bằng hộp bao là đo sai khi một mesh gộp nhiều công trình.** Một mesh của `saigonDistricts` gộp
+   cả hai dãy nhà hai bên đại lộ: hộp bao của nó trùm qua lòng đường dù **không một tam giác nào** ở
+   giữa. Mọi phép "nhà lấn đường / dính chùm" phải đo theo **ô phủ thật**. Và phải có `bottom`: `top`
+   một mình không phân biệt nhà đứng trên đất với mái hiên lơ lửng.
+11. **Nghiên cứu nằm trong code trước, ngoài code sau.** Cả bảy lỗi đều tìm ra bằng cách đọc chính
    `cityGen`/`cityNetwork`/`signalController`/`busCircuit` của repo — chưa cần nguồn ngoài. Nguồn
    ngoài (Parish & Müller, CityEngine) chỉ dùng để kiểm công thức làn sóng xanh: `offset = d / v`,
    đúng công thức `progression` chuẩn của điều khiển đèn liên kết.
+12. **Thứ đã có sẵn trong engine thường là thứ chưa được gọi.** `validateApproach` kiểm đúng năm điều
+   kiện đặt cột đèn — viết cho map dựng tay và **chưa từng** chạy cho thành phố thủ tục. Trước khi
+   viết phép kiểm mới, tìm phép kiểm đã có: chạy nó trên 56 nhánh đèn của thành phố mất 4 giây và
+   ra 0 sai. Cùng chuyện với `PedestrianBrain`, `signalController`, `streetClips`.
+13. **Frontend không có gì để xem bằng mắt trong sandbox ⇒ phải dựng mắt bằng số.** Không có Chromium,
+   `GLTFLoader.parse` treo vô hạn với GLB 2,2 MB trong jsdom (đo được: timeout 400 s). Đường đi đúng:
+   đọc **chunk JSON của GLB** bằng `readFileSync` (vài chục ms), và raster hoá hình học ra PNG bằng
+   `sharp` trong test. Mọi kết luận trong tài liệu này đều có một trong hai dạng bằng chứng đó.
 
 ## 5. Bảng trước / sau (số đo từ công cụ mặt bằng, không phải cảm nhận)
 
@@ -99,6 +127,11 @@ Nguyên tắc rút ra sau khi sửa đủ bảy lỗi — mỗi dòng là một 
 | L5 | xe dừng đèn đỏ vô lí | 3/15 ngã tư có pha; 112/112 cạnh sai nhãn trục; hai xe khác trục cách **2,28 m**; 0 mẫu dừng đèn đỏ | **15/15** có pha; **0**/112 sai nhãn; **10,5 m**; **653** mẫu dừng trước vạch, 0 mẫu trong hộp ngã tư | `tools/signalPhase.test.ts` | `e63916d` |
 | L6 | tuyến ngổn ngang, thiếu nguyên tắc | lưới đã vuông 139/139 ≤ 1° và đủ ba khổ, nhưng **15/15 ngã tư cùng pha** (`phaseOffset = 0`) | pha lan theo `d / v`, lệch 0–39,6 s; **15/15** có pha riêng | `tools/gridProgression.test.ts` | `e5bf263` |
 | L7 | NPC / đồ đạc dùng đồ giả | 24/9 012 đồ vỉa hè là GLB thật (0,3 %) | **96** bản sao GLB thật (5 loại: xe máy 3 đời, thùng rác, sạp, bàn ghế, biển hiệu), rải 400+ m mỗi trục | `tools/streetProps.test.ts` | `a380021` |
+| L8 | nhà xây lấn/trên đường ở LTT | mạng thành phố **chùm rời**: 70 ngã tư, REACH **2/70**, BFS chỉ tới 1 nơi | **66** ngã tư / 112 segment / 66 link, `arrived=29`; lòng đại lộ LTT (x −13…0, z −196…100): **0**/3 910 ô nhà | `cityNetwork.test.ts`, `realClearance.test.ts` | `549e394`, `8f36b7d` |
+| L9 | người đi bộ không có rig | 3/14 model (juno3, rowan, manvn) nhận **clip rỗng** ⇒ chạy ở tư thế bind; nguồn clip `juno3` cũng nằm trong số đó | nhận rig bằng xương thật: **11 UE + 3 Mixamo**, mọi model có rig và có clip đi bộ dùng được | `simulation/streetClips.test.ts` (5), `simulation/npcRigInventory.test.ts` (3) | `6b59c03` |
+| L10 | Bus 06 hết đường ở cổng LTT | cổng `END_LTT_S` không có làn thành phố trong **70 m** (gần nhất 64 m); `buildCityBusCircuit` trả `null` | đoạn nối `CTYLINK_END_LTT_S` dài **64 m**, hai chiều, vòng Bus 06 khép và chạy được | `cityBus.test.ts` (5/5) | `549e394` |
+| L11 | cột đèn thành phố sai vị trí | `validateApproach` **chưa từng** chạy cho thành phố thủ tục | **56** nhánh đèn, **0** sai (ngoài bó vỉa, ngoài làn ngược, sau vạch, không đè vạch đi bộ, tay cần với tới làn xa nhất) | `tools/signalPlacement.test.ts` | `8f36b7d` |
+| L12 | xe lùi / dừng đèn sai chỗ | probe chỉ so hướng mặt xe với hướng dịch chuyển — hai thứ luôn khớp nhau kể cả khi cả hai cùng sai chiều làn | 7 200 mẫu quỹ đạo: **0** lần đổi hướng > 120°, **0** mẫu `s` ngoài `[0,len]`, **0** mẫu dừng xa vạch > 26 m; 5 xe "đứng yên" đều cách ngã tư có đèn **9–17 m** (xếp hàng chờ đèn) | `tools/trafficProbe.test.ts` | `8f36b7d` |
 
 Bất biến §3 giữ nguyên qua cả bảy bản vá: **112 làn · 67 giao lộ · 134 draw call · `perStepMs`
 0,276 ms · 119 577 mảnh** — đo lại sau mỗi commit bằng `cityBudget.test.ts`, không đổi một con số.
